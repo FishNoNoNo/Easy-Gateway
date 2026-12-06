@@ -1,0 +1,502 @@
+package billing
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/easy-gateway/easy-gateway/internal/protocol"
+	"github.com/easy-gateway/easy-gateway/internal/provider"
+	"github.com/easy-gateway/easy-gateway/internal/store"
+)
+
+// Service resolves prices, records snapshots, and drives reserve/settle.
+type Service struct {
+	store *store.Store
+	log   *slog.Logger
+	wal   *WAL
+
+	mu         sync.RWMutex
+	fxCache    map[string]fxEntry
+	priceCache map[string]priceEntry
+}
+
+type fxEntry struct {
+	rate     float64
+	captured time.Time
+}
+
+type priceEntry struct {
+	snapshot *Snapshot
+	expires  time.Time
+}
+
+// NewService constructs a billing service.
+func NewService(st *store.Store, log *slog.Logger, walDir string) (*Service, error) {
+	w, err := OpenWAL(walDir, log)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{
+		store:      st,
+		log:        log,
+		wal:        w,
+		fxCache:    map[string]fxEntry{},
+		priceCache: map[string]priceEntry{},
+	}, nil
+}
+
+// WAL exposes the write-ahead log for the replayer goroutine.
+func (s *Service) WAL() *WAL { return s.wal }
+
+// ResolveInput is what the engine knows when it needs a price. A price override
+// is keyed by the provider/model pair.
+type ResolveInput struct {
+	ProviderID  string
+	ModelID     string
+	SpecPricing *provider.Pricing
+	Display     string // USD | CNY; empty means USD
+}
+
+// Resolve builds a price snapshot: operator override > adapter declaration >
+// zero.
+func (s *Service) Resolve(ctx context.Context, in ResolveInput) (*Snapshot, error) {
+	// The override cache is short-lived, so a price change lands within a
+	// minute.
+	cacheKey := in.ProviderID + "/" + in.ModelID
+	if v, ok := s.cachedOverride(cacheKey); ok {
+		return v, nil
+	}
+
+	var pricingJSON []byte
+	var p *provider.Pricing
+	var currency string
+
+	ov, err := s.store.LatestPriceOverride(ctx, in.ProviderID, in.ModelID)
+	switch {
+	case err == nil:
+		p = &provider.Pricing{}
+		if e := json.Unmarshal(ov.Pricing, p); e != nil {
+			return nil, fmt.Errorf("override pricing: %w", e)
+		}
+		pricingJSON = ov.Pricing
+		currency = p.Currency
+	case errors.Is(err, store.ErrNotFound):
+		p = in.SpecPricing
+		if p == nil {
+			p = &provider.Pricing{}
+		}
+		pricingJSON, _ = json.Marshal(p)
+		currency = p.Currency
+	default:
+		return nil, err
+	}
+	if currency == "" {
+		currency = "USD"
+	}
+
+	// fx_rates stores 1 base = Rate quote. To express a price written in
+	// `currency` as USD we need "currency per USD": for CNY that is the
+	// USD->CNY rate; for anything else it is the inverse of currency->USD.
+	var pfRate float64
+	if currency == "USD" {
+		pfRate = 1
+	} else {
+		curPerUSD, err := s.fxRate(ctx, "USD", currency)
+		if err != nil || curPerUSD <= 0 {
+			usdPerCur, err2 := s.fxRate(ctx, currency, "USD")
+			if err2 != nil || usdPerCur <= 0 {
+				return nil, fmt.Errorf("no fx rate for %s->USD", currency)
+			}
+			curPerUSD = 1 / usdPerCur
+		}
+		pfRate = curPerUSD
+	}
+	display := in.Display
+	if display == "" {
+		display = "USD"
+	}
+	var dispRate float64
+	if display != "USD" {
+		dispRate, err = s.fxRate(ctx, "USD", display)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	snap := &Snapshot{
+		ProviderID:  in.ProviderID,
+		ModelID:     in.ModelID,
+		PricingJSON: pricingJSON,
+		Pricing:       ConvertPricing(p, pfRate),
+		PricingFXRate: pfRate,
+		Currency:      currency,
+		FXRate:        dispRate,
+		Display:       display,
+		CapturedAt:    time.Now().UnixMilli(),
+	}
+	if hasOverride(ov) {
+		s.storeOverride(cacheKey, snap)
+	}
+	return snap, nil
+}
+
+func hasOverride(ov *store.PriceOverride) bool { return ov != nil }
+
+func (s *Service) cachedOverride(key string) (*Snapshot, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	e, ok := s.priceCache[key]
+	if !ok || time.Now().After(e.expires) {
+		return nil, false
+	}
+	return e.snapshot, true
+}
+
+func (s *Service) storeOverride(key string, snap *Snapshot) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.priceCache[key] = priceEntry{snapshot: snap, expires: time.Now().Add(time.Minute)}
+}
+
+func (s *Service) fxRate(ctx context.Context, base, quote string) (float64, error) {
+	if base == quote {
+		return 1, nil
+	}
+	key := base + "/" + quote
+	s.mu.RLock()
+	e, ok := s.fxCache[key]
+	s.mu.RUnlock()
+	if ok && time.Since(e.captured) < time.Minute {
+		return e.rate, nil
+	}
+	r, err := s.store.LatestFXRate(ctx, base, quote)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			if base == "USD" || quote == "USD" {
+				return 1, nil
+			}
+			return 0, fmt.Errorf("no fx rate for %s", key)
+		}
+		return 0, err
+	}
+	s.mu.Lock()
+	s.fxCache[key] = fxEntry{rate: r.Rate, captured: time.Now()}
+	s.mu.Unlock()
+	return r.Rate, nil
+}
+
+// InvalidatePriceCache drops the override cache (admin price change).
+func (s *Service) InvalidatePriceCache() {
+	s.mu.Lock()
+	s.priceCache = map[string]priceEntry{}
+	s.fxCache = map[string]fxEntry{}
+	s.mu.Unlock()
+}
+
+// SettleInput describes one settlement.
+type SettleInput struct {
+	Request *store.Request
+	UserID  string
+	KeyID   string // gateway key
+	Delta   int64  // actual - reserved; signed
+	Actual  int64
+}
+
+// Settle applies the delta to the user's and key's used_micros and marks the
+// request settled. It is idempotent at the caller via billing_state.
+func (s *Service) Settle(ctx context.Context, in SettleInput) error {
+	if in.Delta != 0 {
+		ok, err := s.store.ChargeUser(ctx, in.UserID, in.Delta)
+		if err != nil {
+			s.wal.Append(walRecord{Kind: "charge_user", UserID: in.UserID, Micros: in.Delta, At: time.Now().UnixMilli()})
+			return err
+		}
+		if !ok {
+			// Overdraft: record it, do not block the response.
+			in.Request.ErrorScope = string(protocol.ScopeClient)
+			s.log.Warn("quota overdraft on settle", "user_id", in.UserID, "delta", in.Delta)
+		}
+		if in.KeyID != "" {
+			if _, err := s.store.ChargeGatewayKey(ctx, in.KeyID, in.Delta); err != nil {
+				s.wal.Append(walRecord{Kind: "charge_key", KeyID: in.KeyID, Micros: in.Delta, At: time.Now().UnixMilli()})
+				return err
+			}
+		}
+	}
+	in.Request.CostMicros = in.Actual
+	in.Request.BillingState = "settled"
+	return nil
+}
+
+// Reserve atomically holds micros for a user. It returns false when the quota
+// would be exceeded.
+func (s *Service) Reserve(ctx context.Context, userID string, micros int64) (bool, error) {
+	if micros <= 0 {
+		return true, nil
+	}
+	return s.store.ChargeUser(ctx, userID, micros)
+}
+
+// Refund returns reserved micros.
+func (s *Service) Refund(ctx context.Context, userID, keyID string, micros int64) error {
+	if micros <= 0 {
+		return nil
+	}
+	if _, err := s.store.ChargeUser(ctx, userID, -micros); err != nil {
+		s.wal.Append(walRecord{Kind: "charge_user", UserID: userID, Micros: -micros, At: time.Now().UnixMilli()})
+		return err
+	}
+	if keyID != "" {
+		if _, err := s.store.ChargeGatewayKey(ctx, keyID, -micros); err != nil {
+			s.wal.Append(walRecord{Kind: "charge_key", KeyID: keyID, Micros: -micros, At: time.Now().UnixMilli()})
+			return err
+		}
+	}
+	return nil
+}
+
+// ---- WAL: local queue for settlements that failed because the DB was down.
+
+// walRecord is one pending charge.
+type walRecord struct {
+	Kind   string `json:"kind"` // charge_user | charge_key
+	UserID string `json:"user_id,omitempty"`
+	KeyID  string `json:"key_id,omitempty"`
+	Micros int64  `json:"micros"`
+	At     int64  `json:"at"`
+}
+
+// WAL is an append-only JSON-lines queue, rotated daily.
+type WAL struct {
+	dir string
+	log *slog.Logger
+	mu  sync.Mutex
+	f   *os.File
+	day string
+}
+
+// OpenWAL opens (creating if needed) the WAL directory.
+func OpenWAL(dir string, log *slog.Logger) (*WAL, error) {
+	if dir == "" {
+		dir = "billing.wal"
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	return &WAL{dir: dir, log: log}, nil
+}
+
+// Append writes a record. Failures are logged, not propagated: losing a WAL
+// line is less harmful than failing the user's response.
+func (w *WAL) Append(rec walRecord) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	day := time.Now().UTC().Format("20060102")
+	if w.f == nil || w.day != day {
+		if w.f != nil {
+			w.f.Close()
+		}
+		f, err := os.OpenFile(filepath.Join(w.dir, "wal-"+day+".jsonl"),
+			os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			w.log.Error("open billing WAL", "err", err)
+			return
+		}
+		w.f, w.day = f, day
+	}
+	b, _ := json.Marshal(rec)
+	if _, err := w.f.Write(append(b, '\n')); err != nil {
+		w.log.Error("append billing WAL", "err", err)
+	}
+}
+
+// Replay drains every WAL file, re-applying charges. Records younger than
+// maxAge are replayed; older ones are discarded.
+func (w *WAL) Replay(ctx context.Context, st *store.Store, maxAge time.Duration) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	entries, err := os.ReadDir(w.dir)
+	if err != nil {
+		return 0, err
+	}
+	total := 0
+	cutoff := time.Now().Add(-maxAge)
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".jsonl" {
+			continue
+		}
+		path := filepath.Join(w.dir, e.Name())
+		ok, err := w.replayFile(ctx, st, path, cutoff)
+		if err != nil {
+			return total, err
+		}
+		total += ok
+		if ok == len(readNonEmpty(path)) {
+			_ = os.Remove(path)
+		}
+	}
+	return total, nil
+}
+
+func readNonEmpty(path string) [][]byte {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var out [][]byte
+	for _, line := range splitLines(b) {
+		if len(line) > 0 {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func (w *WAL) replayFile(ctx context.Context, st *store.Store, path string, cutoff time.Time) (int, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, line := range splitLines(b) {
+		if len(line) == 0 {
+			continue
+		}
+		var rec walRecord
+		if err := json.Unmarshal(line, &rec); err != nil {
+			continue
+		}
+		if rec.At < cutoff.UnixMilli() {
+			n++
+			continue // expired; drop
+		}
+		switch rec.Kind {
+		case "charge_user":
+			if _, err := st.ChargeUser(ctx, rec.UserID, rec.Micros); err != nil {
+				return n, err
+			}
+		case "charge_key":
+			if _, err := st.ChargeGatewayKey(ctx, rec.KeyID, rec.Micros); err != nil {
+				return n, err
+			}
+		}
+		n++
+	}
+	return n, nil
+}
+
+func splitLines(b []byte) [][]byte {
+	var out [][]byte
+	start := 0
+	for i := 0; i < len(b); i++ {
+		if b[i] == '\n' {
+			out = append(out, b[start:i])
+			start = i + 1
+		}
+	}
+	if start < len(b) {
+		out = append(out, b[start:])
+	}
+	return out
+}
+
+// Close flushes and closes the WAL file.
+func (w *WAL) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.f != nil {
+		err := w.f.Close()
+		w.f = nil
+		return err
+	}
+	return nil
+}
+
+// RunReplayer periodically drains the WAL.
+func (s *Service) RunReplayer(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if n, err := s.wal.Replay(ctx, s.store, 24*time.Hour); err != nil {
+				s.log.Warn("billing WAL replay failed", "err", err)
+			} else if n > 0 {
+				s.log.Info("billing WAL replayed", "records", n)
+			}
+		}
+	}
+}
+
+// ConvertPricing turns declared prices into micro-USD per unit using a
+// currency-per-USD rate. A rate of 1 means the price is already USD.
+func ConvertPricing(p *provider.Pricing, currencyPerUSD float64) *ResolvedPricing {
+	if p == nil {
+		return &ResolvedPricing{RefundOnFailure: true}
+	}
+	if currencyPerUSD <= 0 {
+		currencyPerUSD = 1
+	}
+	// perMTok prices are USD per million tokens, which numerically equals
+	// micro-USD per token. A CNY price is divided by CNY-per-USD first.
+	toMicro := func(v *float64) int64 {
+		if v == nil {
+			return 0
+		}
+		return RoundMicros(*v / currencyPerUSD)
+	}
+	toPerUnit := func(v *float64) int64 {
+		if v == nil {
+			return 0
+		}
+		// e.g. perSecond in CNY -> micro-USD per second.
+		return RoundMicros(*v / currencyPerUSD * 1e6)
+	}
+	rp := &ResolvedPricing{
+		InputPerMTok:       toMicro(p.InputPerMTok),
+		OutputPerMTok:      toMicro(p.OutputPerMTok),
+		CachedInputPerMTok: toMicro(p.CachedInputPerMTok),
+		CacheWritePerMTok:  toMicro(p.CacheWritePerMTok),
+		ReasoningPerMTok:   toMicro(p.ReasoningPerMTok),
+		PerSecond:          toPerUnit(p.PerSecond),
+		PerChar:            toPerUnit(p.PerChar),
+		PerRequest:         toPerUnit(p.PerRequest),
+		RefundOnFailure:    true,
+	}
+	if p.RefundOnFailure != nil {
+		rp.RefundOnFailure = *p.RefundOnFailure
+	}
+	if len(p.PerImage) > 0 {
+		rp.PerImage = make(map[string]int64, len(p.PerImage))
+		for k, v := range p.PerImage {
+			rp.PerImage[k] = RoundMicros(v / currencyPerUSD * 1e6)
+		}
+	}
+	if p.PerUnit != nil {
+		rp.PerUnit = &PerUnitPrice{
+			Name:       p.PerUnit.Name,
+			Price:      RoundMicros(p.PerUnit.Price / currencyPerUSD * 1e6),
+			UsageField: p.PerUnit.UsageField,
+		}
+	}
+	return rp
+}
+
+// DisplayAmount converts micro-USD to a display-currency amount.
+func DisplayAmount(micros int64, fxRate float64) float64 {
+	v := float64(micros) / 1e6
+	if fxRate > 0 {
+		v *= fxRate
+	}
+	return math.Round(v*1e6) / 1e6
+}
