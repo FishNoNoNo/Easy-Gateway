@@ -1,0 +1,14 @@
+{
+  "//": "仅供编辑器对 providers/*.js 做类型检查；网关运行时不需要这个文件。",
+  "compilerOptions": {
+    "target": "ES2021",
+    "lib": ["ES2021"],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "strict": false,
+    "types": []
+  },
+  "include": ["*.js", "./easy-gateway.d.ts"]
+}

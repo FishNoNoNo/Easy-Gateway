@@ -1,0 +1,724 @@
+import * as React from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
+import { Plus, RefreshCw, Settings2, Terminal, Trash2, Puzzle } from 'lucide-react'
+import { PageHeader } from '@/components/page-header'
+import { DataTable, type Column } from '@/components/data-table/data-table'
+import { IconButton } from '@/components/common/icon-button'
+import { StatusSwitch } from '@/components/common/status-switch'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
+import { Skeleton } from '@/components/ui/skeleton'
+import {
+  Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle,
+} from '@/components/ui/sheet'
+import { AppDialog } from '@/components/app-dialog'
+import { api } from '@/lib/endpoints'
+import { ApiError } from '@/lib/api'
+import { formatNumber } from '@/lib/format'
+import type { ModelView, Plugin, Provider, ProviderKey } from '@/types/api'
+
+export function ProvidersPage() {
+  const qc = useQueryClient()
+  const [openID, setOpenID] = React.useState<string | null>(null)
+  const [errorFor, setErrorFor] = React.useState<Provider | null>(null)
+
+  const providers = useQuery({ queryKey: ['providers'], queryFn: api.providers })
+  const models = useQuery({ queryKey: ['models'], queryFn: () => api.models() })
+  const plugins = useQuery({ queryKey: ['plugins'], queryFn: api.plugins })
+  const [creating, setCreating] = React.useState(false)
+
+  const reload = useMutation({
+    mutationFn: (id: string) => api.reloadProvider(id),
+    onSuccess: () => {
+      toast.success('已重新加载')
+      qc.invalidateQueries({ queryKey: ['providers'] })
+      qc.invalidateQueries({ queryKey: ['models'] })
+      qc.invalidateQueries({ queryKey: ['playground-models'] })
+    },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : '重载失败'),
+  })
+
+  // In-row enable/disable: only the Enabled flag moves, routing is rebuilt
+  // server-side.
+  const toggleEnabled = useMutation({
+    mutationFn: ({ p, enabled }: { p: Provider; enabled: boolean }) =>
+      api.patchProvider(p.id, { enabled }),
+    onMutate: async ({ p, enabled }) => {
+      await qc.cancelQueries({ queryKey: ['providers'] })
+      const prev = qc.getQueryData<Provider[]>(['providers'])
+      if (prev) {
+        qc.setQueryData(['providers'], prev.map((row) => (row.id === p.id ? { ...row, enabled } : row)))
+      }
+      return { prev }
+    },
+    onError: (e, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(['providers'], ctx.prev)
+      toast.error(e instanceof ApiError ? e.message : '更新失败')
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['providers'] })
+      qc.invalidateQueries({ queryKey: ['models'] })
+      qc.invalidateQueries({ queryKey: ['playground-models'] })
+    },
+  })
+
+  const modelsByProvider = React.useMemo(() => {
+    const m = new Map<string, ModelView[]>()
+    for (const v of models.data ?? []) {
+      const list = m.get(v.provider_id) ?? []
+      list.push(v)
+      m.set(v.provider_id, list)
+    }
+    return m
+  }, [models.data])
+
+  const columns: Column<Provider>[] = [
+    {
+      key: 'name',
+      header: '供应商',
+      cell: (p) => (
+        <div>
+          <div className="font-medium">{p.display_name || p.id}</div>
+          <div className="font-mono text-xs text-muted-foreground">{p.id}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'plugin',
+      header: '插件',
+      cell: (p) => <span className="font-mono text-xs">{p.plugin_id}</span>,
+    },
+    { key: 'models', header: '模型', align: 'right', cell: (p) => formatNumber(p.models) },
+    {
+      key: 'weight',
+      header: '权重 / 优先级',
+      align: 'right',
+      cell: (p) => (
+        <span className="font-mono text-xs">
+          {p.weight} / {p.priority}
+        </span>
+      ),
+    },
+    {
+      key: 'status',
+      header: '启用',
+      cell: (p) =>
+        p.load_error ? (
+          <Badge variant="danger">加载失败</Badge>
+        ) : (
+          <StatusSwitch
+            subject="供应商"
+            checked={p.enabled}
+            disabled={!p.in_memory}
+            disabledReason="适配器未加载，请先重新加载插件"
+            pending={toggleEnabled.isPending && toggleEnabled.variables?.p.id === p.id}
+            onChange={(enabled) => toggleEnabled.mutate({ p, enabled })}
+          />
+        ),
+    },
+    {
+      key: 'actions',
+      header: '',
+      align: 'right',
+      cell: (p) => (
+        <div className="flex justify-end gap-1">
+          <IconButton variant="ghost" size="icon-sm" label="配置" onClick={() => setOpenID(p.id)}>
+            <Settings2 className="h-3.5 w-3.5" />
+          </IconButton>
+          {p.load_error && (
+            <IconButton variant="ghost" size="icon-sm" label="查看加载错误" onClick={() => setErrorFor(p)}>
+              <Terminal className="h-3.5 w-3.5" />
+            </IconButton>
+          )}
+          <IconButton
+            variant="ghost"
+            size="icon-sm"
+            label="重新加载适配器"
+            onClick={() => reload.mutate(p.id)}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+          </IconButton>
+        </div>
+      ),
+    },
+  ]
+
+  const open = (providers.data ?? []).find((p) => p.id === openID) ?? null
+
+  return (
+    <div>
+      <PageHeader
+        title="供应商"
+        description="适配器加载后自动出现。在这里配置 Base URL、权重与连接密钥。"
+        actions={
+          <>
+            <Button size="sm" onClick={() => setCreating(true)}>
+              <Plus className="mr-1 h-3.5 w-3.5" />
+              添加供应商
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => providers.refetch()} disabled={providers.isFetching}>
+              <RefreshCw className="mr-1 h-3.5 w-3.5" />
+              刷新
+            </Button>
+          </>
+        }
+      />
+
+      <DataTable
+        columns={columns}
+        rows={providers.data ?? []}
+        loading={providers.isLoading}
+        empty="还没有供应商。点「添加供应商」从已加载的插件创建。"
+        rowKey={(p) => p.id}
+        onRowClick={(p) => setOpenID(p.id)}
+      />
+
+      <Sheet open={open !== null} onOpenChange={(o) => !o && setOpenID(null)}>
+        <SheetContent className="w-full overflow-y-auto px-6 pb-6 sm:max-w-2xl">
+          {open && <ProviderDrawer provider={open} models={modelsByProvider.get(open.id) ?? []} />}
+        </SheetContent>
+      </Sheet>
+
+      {creating && (
+        <CreateProviderDialog
+          plugins={plugins.data ?? []}
+          onClose={() => setCreating(false)}
+          onCreated={() => {
+            setCreating(false)
+            qc.invalidateQueries({ queryKey: ['providers'] })
+            qc.invalidateQueries({ queryKey: ['models'] })
+            qc.invalidateQueries({ queryKey: ['plugins'] })
+            qc.invalidateQueries({ queryKey: ['playground-models'] })
+          }}
+        />
+      )}
+
+      <AppDialog
+        open={errorFor !== null}
+        onClose={() => setErrorFor(null)}
+        title={`加载错误 · ${errorFor?.id ?? ''}`}
+        width={720}
+      >
+        <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-xs">
+          {errorFor?.load_error}
+        </pre>
+      </AppDialog>
+    </div>
+  )
+}
+
+function ProviderDrawer({ provider, models }: { provider: Provider; models: ModelView[] }) {
+  const qc = useQueryClient()
+  const keys = useQuery({
+    queryKey: ['provider-keys', provider.id],
+    queryFn: () => api.providerKeys(provider.id),
+  })
+
+  const [weight, setWeight] = React.useState(provider.weight)
+  const [priority, setPriority] = React.useState(provider.priority)
+  const [baseURL, setBaseURL] = React.useState(provider.base_url)
+  const [enabled, setEnabled] = React.useState(provider.enabled)
+
+  // Without a plugin default the instance must supply the base URL.
+  const baseURLRequired = requiresBaseURL(provider.plugin_base_url)
+  const baseURLMissing = baseURLRequired && !baseURL.trim()
+
+  React.useEffect(() => {
+    setWeight(provider.weight)
+    setPriority(provider.priority)
+    setBaseURL(provider.base_url)
+    setEnabled(provider.enabled)
+  }, [provider.id, provider.weight, provider.priority, provider.base_url, provider.enabled])
+
+  const deleteProvider = useMutation({
+    mutationFn: (id: string) => api.deleteProvider(id),
+    onSuccess: () => {
+      toast.success('已删除')
+      qc.invalidateQueries({ queryKey: ['providers'] })
+      qc.invalidateQueries({ queryKey: ['models'] })
+      qc.invalidateQueries({ queryKey: ['plugins'] })
+      qc.invalidateQueries({ queryKey: ['playground-models'] })
+    },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : '删除失败'),
+  })
+
+  const saveSettings = useMutation({
+    mutationFn: () => api.patchProvider(provider.id, { weight, priority, base_url: baseURL.trim(), enabled }),
+    onSuccess: () => {
+      toast.success('已保存')
+      qc.invalidateQueries({ queryKey: ['providers'] })
+      qc.invalidateQueries({ queryKey: ['models'] })
+      qc.invalidateQueries({ queryKey: ['playground-models'] })
+    },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : '保存失败'),
+  })
+
+  return (
+    <>
+      <SheetHeader>
+        <SheetTitle>{provider.display_name || provider.id}</SheetTitle>
+        <SheetDescription>
+          插件 {provider.plugin_id}
+          {provider.plugin_file ? ` · ${provider.plugin_file}` : ''}
+        </SheetDescription>
+      </SheetHeader>
+
+      <section className="mt-6">
+        <h4 className="mb-3 text-sm font-medium">基础配置</h4>
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="baseurl">
+              Base URL 覆盖
+              {baseURLRequired && <span className="ml-1 text-red-600">*</span>}
+            </Label>
+            <Input
+              id="baseurl"
+              value={baseURL}
+              onChange={(e) => setBaseURL(e.target.value)}
+              placeholder={
+                baseURLRequired
+                  ? '适配器未声明 baseUrl，必须填写'
+                  : '留空则使用适配器声明的默认地址'
+              }
+              aria-invalid={baseURLMissing}
+              className={baseURLMissing ? 'border-red-500 focus-visible:ring-red-500' : undefined}
+            />
+            <p className={baseURLMissing ? 'text-xs text-red-600 dark:text-red-400' : 'text-xs text-muted-foreground'}>
+              {baseURLRequired
+                ? baseURLMissing
+                  ? '该适配器没有 default baseUrl，填写后才能正常调用上游。'
+                  : '该适配器的 baseUrl 由这里提供，清空会导致上游地址为空。'
+                : '填写后覆盖适配器里的 baseUrl，用于指向代理或镜像。'}
+            </p>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="weight">权重</Label>
+              <Input
+                id="weight"
+                type="number"
+                value={weight}
+                onChange={(e) => setWeight(Number(e.target.value))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="priority">优先级</Label>
+              <Input
+                id="priority"
+                type="number"
+                value={priority}
+                onChange={(e) => setPriority(Number(e.target.value))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>启用</Label>
+              <div className="flex h-9 items-center">
+                <Switch checked={enabled} onCheckedChange={setEnabled} />
+              </div>
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            多个供应商声明同一个模型名时，按优先级分组、组内按权重分流。
+          </p>
+          <Button
+            onClick={() => saveSettings.mutate()}
+            disabled={saveSettings.isPending || baseURLMissing}
+          >
+            保存配置
+          </Button>
+        </div>
+      </section>
+
+      <section className="mt-8">
+        <div className="mb-3 flex items-center justify-between">
+          <h4 className="text-sm font-medium">连接密钥</h4>
+          <span className="text-xs text-muted-foreground">{keys.data?.length ?? 0} 个</span>
+        </div>
+        <KeyList providerID={provider.id} keys={keys.data ?? []} loading={keys.isLoading} />
+      </section>
+
+      <section className="mt-8">
+        <h4 className="mb-3 text-sm font-medium">声明的模型</h4>
+        <ModelList models={models} />
+      </section>
+
+      <section className="mt-8 border-t pt-4 pb-8">
+        <Button
+          variant="outline"
+          size="sm"
+          className="text-red-600 hover:text-red-600"
+          onClick={() => {
+            if (confirm(`删除供应商「${provider.id}」？其密钥与模型配置会一并移除，插件文件不受影响。`)) {
+              deleteProvider.mutate(provider.id)
+            }
+          }}
+        >
+          <Trash2 className="mr-1 h-3.5 w-3.5" />
+          删除供应商
+        </Button>
+      </section>
+    </>
+  )
+}
+
+function KeyList({
+  providerID, keys, loading,
+}: {
+  providerID: string
+  keys: ProviderKey[]
+  loading: boolean
+}) {
+  const qc = useQueryClient()
+  const [adding, setAdding] = React.useState(false)
+  const [label, setLabel] = React.useState('')
+  const [secret, setSecret] = React.useState('')
+  const [weight, setWeight] = React.useState(100)
+
+  const refresh = () => qc.invalidateQueries({ queryKey: ['provider-keys', providerID] })
+
+  const create = useMutation({
+    mutationFn: () =>
+      api.createProviderKey({ provider_id: providerID, label, secret, weight, status: 'active' }),
+    onSuccess: () => {
+      setAdding(false)
+      setLabel('')
+      setSecret('')
+      toast.success('密钥已添加')
+      refresh()
+    },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : '添加失败'),
+  })
+  const reset = useMutation({
+    mutationFn: (id: string) => api.resetProviderKey(id),
+    onSuccess: refresh,
+  })
+  const del = useMutation({
+    mutationFn: (id: string) => api.deleteProviderKey(id),
+    onSuccess: refresh,
+  })
+
+  if (loading) return <Skeleton className="h-16" />
+
+  return (
+    <div className="space-y-2">
+      {keys.length === 0 && (
+        <p className="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
+          还没有密钥。添加后该供应商才可调用。
+        </p>
+      )}
+      {keys.map((k) => (
+        <div key={k.id} className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm">
+          <div className="min-w-0">
+            <div className="font-medium">{k.label || '(未命名)'}</div>
+            <div className="text-xs text-muted-foreground">
+              权重 {k.weight} · {k.status}
+              {k.cooldown_until ? ` · 冷却至 ${new Date(k.cooldown_until).toLocaleTimeString()}` : ''}
+            </div>
+            {k.last_error && (
+              <div className="truncate text-xs text-red-600 dark:text-red-400">{k.last_error}</div>
+            )}
+          </div>
+          <div className="flex shrink-0 gap-1">
+            {k.status !== 'active' && (
+              <Button variant="ghost" size="sm" onClick={() => reset.mutate(k.id)}>恢复</Button>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                if (confirm(`删除密钥「${k.label || k.id}」？`)) del.mutate(k.id)
+              }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </div>
+      ))}
+
+      {adding ? (
+        <div className="space-y-2 rounded-md border p-3">
+          <div className="grid grid-cols-2 gap-2">
+            <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="标签" />
+            <Input
+              type="number"
+              value={weight}
+              onChange={(e) => setWeight(Number(e.target.value))}
+              placeholder="权重"
+            />
+          </div>
+          <Input
+            type="password"
+            value={secret}
+            onChange={(e) => setSecret(e.target.value)}
+            placeholder="Secret（加密存储，永不回显）"
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" size="sm" onClick={() => setAdding(false)}>取消</Button>
+            <Button size="sm" onClick={() => create.mutate()} disabled={!secret || create.isPending}>
+              保存
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
+          <Plus className="mr-1 h-3.5 w-3.5" />
+          添加密钥
+        </Button>
+      )}
+    </div>
+  )
+}
+
+function ModelList({ models }: { models: ModelView[] }) {
+  const qc = useQueryClient()
+
+  const patch = useMutation({
+    mutationFn: ({ m, body }: { m: ModelView; body: { enabled?: boolean; alias?: string } }) =>
+      api.patchModel(m.provider_id, m.id, body),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['models'] })
+      qc.invalidateQueries({ queryKey: ['playground-models'] })
+    },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : '更新失败'),
+  })
+
+  if (models.length === 0) {
+    return (
+      <p className="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
+        适配器没有声明模型
+      </p>
+    )
+  }
+
+  return (
+    <div className="overflow-hidden rounded-md border">
+      {models.map((m) => (
+        <div key={m.provider_id + m.id} className="border-b px-3 py-2 last:border-0">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="truncate font-mono text-sm">{m.name}</div>
+              <div className="truncate text-xs text-muted-foreground">
+                上游 {m.upstream_id} · {m.kind}
+              </div>
+            </div>
+            <Switch
+              checked={m.enabled}
+              onCheckedChange={(v) => patch.mutate({ m, body: { enabled: v } })}
+            />
+          </div>
+          <AliasInput
+            value={m.alias}
+            placeholder={m.id}
+            onCommit={(alias) => patch.mutate({ m, body: { alias } })}
+          />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+// AliasInput commits on blur or Enter so typing does not fire a request per key.
+function AliasInput({
+  value, placeholder, onCommit,
+}: {
+  value: string
+  placeholder: string
+  onCommit: (v: string) => void
+}) {
+  const [draft, setDraft] = React.useState(value)
+  React.useEffect(() => setDraft(value), [value])
+
+  function commit() {
+    if (draft.trim() !== value) onCommit(draft.trim())
+  }
+
+  return (
+    <div className="mt-2 flex items-center gap-2">
+      <Label className="w-14 shrink-0 text-xs">别名</Label>
+      <Input
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+        }}
+        placeholder={`留空则对外用 ${placeholder}`}
+        className="h-8 text-xs"
+      />
+    </div>
+  )
+}
+
+// requiresBaseURL reports whether a provider must supply its own base URL.
+// `undefined` means the plugin is unknown, so nothing can be enforced.
+function requiresBaseURL(pluginBaseURL?: string) {
+  return pluginBaseURL !== undefined && !pluginBaseURL.trim()
+}
+
+// CreateProviderDialog creates a provider instance from a plugin.
+function CreateProviderDialog({
+  plugins, onClose, onCreated,
+}: {
+  plugins: Plugin[]
+  onClose: () => void
+  onCreated: () => void
+}) {
+  const usable = plugins.filter((p) => !p.load_error)
+  const [pluginID, setPluginID] = React.useState(usable[0]?.id ?? '')
+  const [id, setID] = React.useState('')
+  const [name, setName] = React.useState('')
+  const [baseURL, setBaseURL] = React.useState('')
+  const [weight, setWeight] = React.useState(100)
+  const [priority, setPriority] = React.useState(0)
+
+  const selected = usable.find((p) => p.id === pluginID)
+  // Same rule as the drawer.
+  const baseURLRequired = requiresBaseURL(selected?.base_url)
+  const baseURLMissing = baseURLRequired && !baseURL.trim()
+
+  // Default the id to the plugin id.
+  React.useEffect(() => {
+    if (selected && !id) setID(selected.id)
+  }, [selected, id])
+
+  const create = useMutation({
+    mutationFn: () =>
+      api.createProvider({
+        id: id.trim(), display_name: name.trim() || id.trim(),
+        plugin_id: pluginID, base_url: baseURL.trim(), weight, priority,
+      }),
+    onSuccess: () => {
+      toast.success('供应商已创建')
+      onCreated()
+    },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : '创建失败'),
+  })
+
+  return (
+    <AppDialog
+      open
+      onClose={onClose}
+      title="添加供应商"
+      description="选择一个插件，并为它创建一个实例。同一插件可以创建多个供应商。"
+      width={620}
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose}>取消</Button>
+          <Button onClick={() => create.mutate()} disabled={!pluginID || !id.trim() || baseURLMissing || create.isPending}>
+            创建
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <div className="space-y-1.5">
+          <Label>插件</Label>
+          {usable.length === 0 ? (
+            <p className="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
+              没有可用插件。把适配器文件放进 providers/ 目录，加载成功后它们会出现在这里。
+            </p>
+          ) : (
+            <Select
+              value={pluginID}
+              onValueChange={(v) => {
+                setPluginID(v)
+                setID(v)
+              }}
+            >
+              <SelectTrigger className="w-full">
+                <SelectValue placeholder="选择插件" />
+              </SelectTrigger>
+              <SelectContent>
+                {usable.map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    <Puzzle className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <span className="font-mono">{p.id}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {p.name} · {p.model_count} 个模型
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          {selected && (
+            <p className="text-xs text-muted-foreground">
+              {selected.name}
+              {selected.provider_count > 0 && ` · 已被 ${selected.provider_count} 个供应商使用`}
+            </p>
+          )}
+        </div>
+
+        {selected && (
+          <>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-id">供应商 ID</Label>
+                <Input id="prov-id" value={id} onChange={(e) => setID(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-name">显示名称</Label>
+                <Input
+                  id="prov-name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder={id}
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="prov-base">
+                Base URL
+                {baseURLRequired && <span className="ml-1 text-red-600">*</span>}
+              </Label>
+              <Input
+                id="prov-base"
+                value={baseURL}
+                onChange={(e) => setBaseURL(e.target.value)}
+                placeholder={
+                  baseURLRequired
+                    ? '插件未声明 baseUrl，必须填写'
+                    : selected.base_url || '留空则使用插件声明的默认地址'
+                }
+                aria-invalid={baseURLMissing}
+                className={baseURLMissing ? 'border-red-500 focus-visible:ring-red-500' : undefined}
+              />
+              <p className={baseURLMissing ? 'text-xs text-red-600 dark:text-red-400' : 'text-xs text-muted-foreground'}>
+                {baseURLRequired
+                  ? baseURLMissing
+                    ? '该插件没有默认 baseUrl，创建前必须填写上游地址。'
+                    : '该插件的上游地址由这里提供。'
+                  : `插件默认：${selected.base_url || '（未声明）'}`}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-weight">权重</Label>
+                <Input
+                  id="prov-weight"
+                  type="number"
+                  value={weight}
+                  onChange={(e) => setWeight(Number(e.target.value))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-prio">优先级</Label>
+                <Input
+                  id="prov-prio"
+                  type="number"
+                  value={priority}
+                  onChange={(e) => setPriority(Number(e.target.value))}
+                />
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </AppDialog>
+  )
+}

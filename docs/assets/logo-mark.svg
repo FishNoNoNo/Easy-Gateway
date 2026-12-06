@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">easy gateway</title>
+  <desc id="desc">A minimal gateway mark: an open rounded gate frame with three horizontal beams that also read as the letter E.</desc>
+  <path d="M320 132 H152 V380 H320" fill="none" stroke="#0B2545" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="148" y="176" width="236" height="32" rx="16" fill="#0891B2"/>
+  <rect x="148" y="240" width="236" height="32" rx="16" fill="#0891B2"/>
+  <rect x="148" y="304" width="236" height="32" rx="16" fill="#0891B2"/>
+</svg>

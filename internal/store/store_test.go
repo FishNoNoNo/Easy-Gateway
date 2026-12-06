@@ -1,0 +1,549 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestMigrationCreatesAllTables(t *testing.T) {
+	st := requireStore(t)
+	ctx := context.Background()
+	expected := []string{
+		"users", "gateway_keys", "providers", "provider_keys",
+		"provider_key_leases", "provider_key_oauth", "models",
+		"requests", "async_jobs", "request_payloads",
+		"price_overrides", "fx_rates", "settings", "idempotency_keys", "audit_logs",
+	}
+	// AutoMigrate must have created every model's table; HasTable is the
+	// portable check across SQLite, PostgreSQL and MySQL.
+	for _, name := range expected {
+		if !st.DB.WithContext(ctx).Migrator().HasTable(name) {
+			t.Errorf("table %s missing", name)
+		}
+	}
+}
+
+func TestUserAndGatewayKeyLifecycle(t *testing.T) {
+	st := requireStore(t)
+	ctx := context.Background()
+
+	u := &User{ID: "u1", Email: "u1@example.com", PasswordHash: "x", Role: "user", Status: "active", QuotaMicros: 1000}
+	if err := st.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetUser(ctx, "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Email != "u1@example.com" || got.QuotaMicros != 1000 {
+		t.Fatalf("unexpected: %+v", got)
+	}
+	if _, err := st.GetUser(ctx, "missing"); err != ErrNotFound {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+
+	// Charge within quota.
+	ok, err := st.ChargeUser(ctx, "u1", 600)
+	if err != nil || !ok {
+		t.Fatalf("charge: ok=%v err=%v", ok, err)
+	}
+	// Over quota is rejected atomically.
+	ok, err = st.ChargeUser(ctx, "u1", 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("over-quota charge must be refused")
+	}
+	// Refund always applies.
+	if ok, _ := st.ChargeUser(ctx, "u1", -500); !ok {
+		t.Fatal("refund must always apply")
+	}
+	got, _ = st.GetUser(ctx, "u1")
+	if got.UsedMicros != 100 {
+		t.Fatalf("used=%d want 100", got.UsedMicros)
+	}
+
+	// Gateway key.
+	k := &GatewayKey{ID: "k1", UserID: "u1", Name: "t", KeyPrefix: "sk-eg-abcdef",
+		KeyHash: "hash1", Status: "active", QuotaMicros: 500}
+	if err := st.CreateGatewayKey(ctx, k); err != nil {
+		t.Fatal(err)
+	}
+	byHash, err := st.GetGatewayKeyByHash(ctx, "hash1")
+	if err != nil || byHash.ID != "k1" {
+		t.Fatalf("by hash: %+v %v", byHash, err)
+	}
+}
+
+func TestRequestPartitionAndUpsert(t *testing.T) {
+	st := requireStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	rec := &Request{
+		TraceID: "tr1", InstanceID: "i1", UserID: "u1", PublicModel: "m1", Kind: "chat",
+		Status: "pending", CreatedAt: now, Currency: "USD", BillingState: "reserved",
+	}
+	if err := st.InsertRequest(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.ID == 0 {
+		t.Fatal("id not assigned")
+	}
+	rec.Status = "success"
+	rec.HTTPStatus = 200
+	rec.InputTokens = 42
+	if err := st.UpdateRequest(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetRequest(ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "success" || got.InputTokens != 42 {
+		t.Fatalf("update lost: %+v", got)
+	}
+	// The row must be readable back through the model.
+	if got.ID != rec.ID {
+		t.Fatalf("id roundtrip: %d != %d", got.ID, rec.ID)
+	}
+}
+
+func TestLeaseAcquireAndLimit(t *testing.T) {
+	st := requireStore(t)
+	ctx := context.Background()
+	k := &ProviderKey{ID: "lk1", ProviderID: provID(t, st, ctx, "lp1"), Label: "l",
+		SecretEnc: []byte("x"), Weight: 1, MaxConcurrency: 1, Status: "active"}
+	if err := st.CreateProviderKey(ctx, k); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := st.AcquireLease(ctx, "lk1", "inst-a", 1, time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("first lease: ok=%v err=%v", ok, err)
+	}
+	ok, err = st.AcquireLease(ctx, "lk1", "inst-b", 1, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("second lease must be refused at max_concurrency=1")
+	}
+	if err := st.ReleaseLease(ctx, "lk1", "inst-a"); err != nil {
+		t.Fatal(err)
+	}
+	ok, _ = st.AcquireLease(ctx, "lk1", "inst-b", 1, time.Minute)
+	if !ok {
+		t.Fatal("lease should be available after release")
+	}
+}
+
+func TestJobClaimAndSettleOnce(t *testing.T) {
+	st := requireStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	rec := &Request{TraceID: "tr2", InstanceID: "i1", PublicModel: "v", Kind: "video",
+		Status: "pending", CreatedAt: now, Currency: "USD", BillingState: "reserve"}
+	if err := st.InsertRequest(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	job := &AsyncJob{
+		ID: "job1", RequestID: rec.ID, RequestCreated: rec.CreatedAt,
+		ProviderID: "p", ModelID: "m", ProviderKeyID: "k", JobID: "up1",
+		Status: "queued", NextPollAt: time.Now().Add(-time.Second),
+		BillingState: "reserve", Result: []byte("{}"), Error: []byte("{}"),
+	}
+	if err := st.CreateJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+
+	claimed, err := st.ClaimJobs(ctx, "inst-a", 1, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 || claimed[0].ID != "job1" {
+		t.Fatalf("claim: %+v", claimed)
+	}
+	// A second instance must not see it while leased.
+	second, err := st.ClaimJobs(ctx, "inst-b", 1, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second) != 0 {
+		t.Fatal("leased job claimed twice")
+	}
+
+	// Terminal settlement is idempotent.
+	won, err := st.FinishJob(ctx, "job1", "completed", 500, []byte(`{"urls":["u"]}`), []byte("{}"))
+	if err != nil || !won {
+		t.Fatalf("first settle: won=%v err=%v", won, err)
+	}
+	won, err = st.FinishJob(ctx, "job1", "completed", 500, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if won {
+		t.Fatal("second settle must not succeed")
+	}
+}
+
+func TestIdempotencyStoreAndExpiry(t *testing.T) {
+	st := requireStore(t)
+	ctx := context.Background()
+	rec := &IdempotencyRecord{
+		Key: "idem1", UserID: "u1", RequestID: 1, ResponseJSON: []byte(`{"ok":true}`),
+		StatusCode: 200, ExpiresAt: time.Now().Add(time.Minute),
+	}
+	if err := st.PutIdempotency(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetIdempotency(ctx, "idem1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// JSONB re-serialises the document, so compare semantically.
+	var parsed map[string]any
+	if err := json.Unmarshal(got.ResponseJSON, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := parsed["ok"].(bool); !ok {
+		t.Fatalf("body %s", got.ResponseJSON)
+	}
+	// Duplicate insert must not overwrite.
+	rec2 := *rec
+	rec2.ResponseJSON = []byte(`{"ok":false}`)
+	_ = st.PutIdempotency(ctx, &rec2)
+	got, _ = st.GetIdempotency(ctx, "idem1")
+	parsed = nil
+	_ = json.Unmarshal(got.ResponseJSON, &parsed)
+	if ok, _ := parsed["ok"].(bool); !ok {
+		t.Fatal("duplicate idempotency insert overwrote the first response")
+	}
+}
+
+func TestFXAndPriceOverride(t *testing.T) {
+	st := requireStore(t)
+	ctx := context.Background()
+	if err := st.PutFXRate(ctx, &FXRate{Base: "USD", Quote: "CNY", Rate: 7.2, Source: "manual", CapturedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.LatestFXRate(ctx, "USD", "CNY")
+	if err != nil || r.Rate != 7.2 {
+		t.Fatalf("fx: %+v %v", r, err)
+	}
+
+	// Overrides are keyed by the provider/model pair now.
+	if err := st.PutPriceOverride(ctx, &PriceOverride{
+		ProviderID: "p1", ModelID: "m1",
+		Pricing: []byte(`{"inputPerMTok":1}`), UpdatedBy: "admin",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ov, err := st.LatestPriceOverride(ctx, "p1", "m1")
+	if err != nil || ov.UpdatedBy != "admin" {
+		t.Fatalf("override: %+v %v", ov, err)
+	}
+	if _, err := st.LatestPriceOverride(ctx, "p1", "other"); err != ErrNotFound {
+		t.Fatalf("override must be scoped to the model, got %v", err)
+	}
+}
+
+func TestModelAliasAndVisibility(t *testing.T) {
+	st := requireStore(t)
+	ctx := context.Background()
+	provID(t, st, ctx, "aliasprov")
+	if err := st.UpsertModel(ctx, &Model{
+		ProviderID: "aliasprov", ID: "m1", UpstreamID: "m1", Kind: "chat", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	views, err := st.ListModelViews(ctx, "aliasprov")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(views) != 1 || views[0].Name != "m1" || views[0].Alias != "" {
+		t.Fatalf("initial view wrong: %+v", views)
+	}
+
+	if err := st.SetModelAlias(ctx, "aliasprov", "m1", "m2"); err != nil {
+		t.Fatal(err)
+	}
+	views, _ = st.ListModelViews(ctx, "aliasprov")
+	if views[0].Name != "m2" {
+		t.Fatalf("visible name should follow the alias, got %q", views[0].Name)
+	}
+
+	// Clearing the alias restores the ID as the visible name.
+	if err := st.SetModelAlias(ctx, "aliasprov", "m1", ""); err != nil {
+		t.Fatal(err)
+	}
+	views, _ = st.ListModelViews(ctx, "aliasprov")
+	if views[0].Name != "m1" {
+		t.Fatalf("clearing the alias should restore the id, got %q", views[0].Name)
+	}
+}
+
+// An adapter reload must not clobber operator-set alias or provider settings.
+func TestReloadKeepsOperatorSettings(t *testing.T) {
+	st := requireStore(t)
+	ctx := context.Background()
+	provID(t, st, ctx, "keepprov")
+	if err := st.UpsertModel(ctx, &Model{ProviderID: "keepprov", ID: "km", Kind: "chat", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetModelAlias(ctx, "keepprov", "km", "public-name"); err != nil {
+		t.Fatal(err)
+	}
+	w, p := 250, 3
+	base := "https://mirror.example"
+	if err := st.UpdateProviderSettings(ctx, "keepprov", &w, &p, &base, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate the loader re-registering the same model.
+	if err := st.UpsertProvider(ctx, &Provider{ID: "keepprov", DisplayName: "Keep", PluginID: "keepprov", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertModel(ctx, &Model{ProviderID: "keepprov", ID: "km", Kind: "chat", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.GetProvider(ctx, "keepprov")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Weight != 250 || got.Priority != 3 || got.BaseURL != "https://mirror.example" {
+		t.Fatalf("provider settings were reset by reload: %+v", got)
+	}
+	m, err := st.GetModel(ctx, "keepprov", "km")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Alias != "public-name" {
+		t.Fatalf("alias was reset by reload: %q", m.Alias)
+	}
+}
+
+func provID(t *testing.T, st *Store, ctx context.Context, id string) string {
+	t.Helper()
+	// A provider references a plugin; create the plugin row first.
+	if err := st.UpsertPlugin(ctx, &Plugin{ID: id, Name: id, File: id + ".js"}); err != nil {
+		t.Fatal(err)
+	}
+	p := &Provider{ID: id, DisplayName: id, PluginID: id, Enabled: true, ConfigJSON: []byte("{}")}
+	if err := st.UpsertProvider(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// freshStore creates an isolated database for tests that assert on totals.
+// The shared test database accumulates rows from every test, which makes
+// absolute counts meaningless.
+func freshStore(t *testing.T) *Store {
+	t.Helper()
+	dir := t.TempDir()
+	// On machines with a nearly full system drive, t.TempDir() may have no
+	// room; allow tests to point at another disk.
+	if alt := os.Getenv("EG_TEST_TMP"); alt != "" {
+		d, err := os.MkdirTemp(alt, "eg-store-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(d) })
+		dir = d
+	}
+	st, err := Open(context.Background(), Config{
+		Driver: string(SQLite),
+		DSN:    filepath.Join(dir, "isolated.db"),
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	return st
+}
+
+// TestOverviewScopesToUser guards the tenant boundary: a non-admin's dashboard
+// must never aggregate another user's traffic.
+func TestOverviewScopesToUser(t *testing.T) {
+	st := freshStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	for _, r := range []struct{ user string; cost int64 }{
+		{"u-alice", 100}, {"u-alice", 200}, {"u-bob", 900},
+	} {
+		rec := &Request{
+			TraceID: "scope-" + r.user, InstanceID: "i", UserID: r.user,
+			PublicModel: "m", Kind: "chat", Status: "success",
+			CreatedAt: now, CostMicros: r.cost, Currency: "USD", BillingState: "settled",
+		}
+		if err := st.InsertRequest(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	alice, err := st.Overview(ctx, now.Add(-time.Hour), "u-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alice.Requests != 2 || alice.CostMicros != 300 {
+		t.Fatalf("alice should see only her own 2 requests / 300 micros, got %+v", alice)
+	}
+
+	all, err := st.Overview(ctx, now.Add(-time.Hour), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all.Requests != 3 || all.CostMicros != 1200 {
+		t.Fatalf("admin view should aggregate everyone, got %+v", all)
+	}
+
+	series, err := st.Series(ctx, now.Add(-time.Hour), true, "u-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total int64
+	for _, b := range series {
+		total += b.Count
+	}
+	if total != 2 {
+		t.Fatalf("alice's series must contain 2 points total, got %d", total)
+	}
+
+	models, _ := st.TopModels(ctx, now.Add(-time.Hour), 5, "u-bob")
+	if len(models) != 1 || models[0].Count != 1 {
+		t.Fatalf("bob should see one model row, got %+v", models)
+	}
+}
+
+// TestRequestsPageScopesToUser covers the list endpoint path.
+func TestRequestsPageScopesToUser(t *testing.T) {
+	st := freshStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for i := 0; i < 3; i++ {
+		rec := &Request{
+			TraceID: "p-scope", InstanceID: "i", UserID: "u-carol",
+			PublicModel: "m", Kind: "chat", Status: "success",
+			CreatedAt: now, Currency: "USD", BillingState: "settled",
+		}
+		if err := st.InsertRequest(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := st.ListRequestsPage(ctx, RequestFilter{UserID: "u-carol", Page: 1, PageSize: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 3 {
+		t.Fatalf("carol should see her 3 rows, got %d", page.Total)
+	}
+	other, _ := st.ListRequestsPage(ctx, RequestFilter{UserID: "u-nobody", Page: 1, PageSize: 50})
+	if other.Total != 0 {
+		t.Fatalf("an unrelated user must see nothing, got %d", other.Total)
+	}
+}
+
+func TestOpenDerivesDialectFromDriver(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, Config{
+		Driver: string(SQLite), DSN: filepath.Join(t.TempDir(), "dialect.db"),
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if st.Dialect != SQLite {
+		t.Fatalf("Dialect = %q, want %q", st.Dialect, SQLite)
+	}
+	if got := st.DB.Dialector.Name(); got != string(SQLite) {
+		t.Fatalf("driver name = %q, want %q", got, SQLite)
+	}
+}
+
+func TestOpenRejectsUnknownDriver(t *testing.T) {
+	_, err := Open(context.Background(), Config{Driver: "oracle", DSN: "x"})
+	if err == nil {
+		t.Fatal("expected error for unsupported driver")
+	}
+	if !strings.Contains(err.Error(), "unsupported driver") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestOpenRejectsMissingDriverWithDSN(t *testing.T) {
+	_, err := Open(context.Background(), Config{DSN: "data/x.db"})
+	if err == nil {
+		t.Fatal("expected error when driver is empty but DSN is set")
+	}
+}
+
+func TestOpenRejectsURLDSNForSQLite(t *testing.T) {
+	_, err := Open(context.Background(), Config{Driver: string(SQLite), DSN: "postgres://u:p@db/x"})
+	if err == nil {
+		t.Fatal("expected error for a URL DSN with driver=sqlite")
+	}
+	if !strings.Contains(err.Error(), "DSN is a URL") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestOpenDefaultsToSQLite(t *testing.T) {
+	// Empty Config picks the default SQLite file; it must not fail on a
+	// driver-required check.
+	ctx := context.Background()
+	dir := t.TempDir()
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(old) })
+	st, err := Open(ctx, Config{Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if st.Dialect != SQLite {
+		t.Fatalf("Dialect = %q, want sqlite", st.Dialect)
+	}
+	if _, err := os.Stat(DefaultSQLiteDSN); err != nil {
+		t.Fatalf("default sqlite file not created: %v", err)
+	}
+}
+
+func TestHasMySQLParam(t *testing.T) {
+	cases := []struct {
+		dsn, param string
+		want       bool
+	}{
+		{"u:p@tcp(h:3306)/db", "parseTime", false},
+		{"u:p@tcp(h:3306)/db?charset=utf8mb4", "parseTime", false},
+		{"u:p@tcp(h:3306)/db?charset=utf8mb4&parseTime=true", "parseTime", true},
+		// The driver matches names case-sensitively: "parsetime" is not
+		// parseTime, so the default must still be appended.
+		{"u:p@tcp(h:3306)/db?parsetime=true", "parseTime", false},
+		{"u:p@tcp(h:3306)/db?loc=UTC", "loc", true},
+		{"u:p@tcp(h:3306)/db?charset=utf8mb4&loc=Asia%2FShanghai", "loc", true},
+	}
+	for _, c := range cases {
+		if got := hasMySQLParam(c.dsn, c.param); got != c.want {
+			t.Errorf("hasMySQLParam(%q, %q) = %v, want %v", c.dsn, c.param, got, c.want)
+		}
+	}
+}

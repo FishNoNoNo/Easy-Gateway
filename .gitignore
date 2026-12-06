@@ -1,0 +1,28 @@
+# build artifacts
+/egw
+/egw.exe
+*.test
+*.out
+
+# local runtime state
+/master.key
+/billing.wal/
+/providers/*.js
+!/providers/README.md
+# real secrets never belong in the repo; .env.example is the tracked template
+/.env
+/.env.local
+
+# frontend
+/web/node_modules/
+/web/dist/
+
+# editors / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# default sqlite database
+/data/
+/docs/dev
