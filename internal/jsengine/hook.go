@@ -5,10 +5,10 @@ import "github.com/easy-gateway/easy-gateway/internal/protocol"
 // CallHook runs one adapter hook and folds its effect back into ctx, so the
 // caller only names the hook it wants:
 //
-//	beforeRequest / beforeCreate / beforePoll / beforeCancel / beforeContent /
-//	afterRequest            → merge the return into ctx.request (outbound)
-//	afterCreate / afterPoll / afterCancel / afterContent → merge the return
-//	                          into ctx.async
+//	beforeRequest / beforeCreate / beforePoll / beforeContent / afterRequest
+//	                        → merge the return into ctx.request (outbound)
+//	afterCreate / afterPoll / afterContent / onWebhook → merge the return into
+//	                          ctx.async
 //	everything else         → just run it
 //
 // A hook the adapter does not implement is a no-op (ret is nil). The raw
@@ -28,10 +28,10 @@ func CallHook(sess *Session, baseURL, name string) (any, *protocol.GatewayError)
 		return nil, protocol.NewError(protocol.ClassAdapter, "ctx_read", err.Error())
 	}
 	switch name {
-	case "beforeRequest", "beforeCreate", "beforePoll", "beforeCancel", "beforeContent", "afterRequest":
+	case "beforeRequest", "beforeCreate", "beforePoll", "beforeContent", "afterRequest":
 		ApplyOutbound(rb.Request, ret, baseURL)
 		_ = sess.SetCtxField("request", rb.Request)
-	case "afterCreate", "afterPoll", "afterCancel", "afterContent":
+	case "afterCreate", "afterPoll", "afterContent", "onWebhook":
 		a := rb.Async
 		if a == nil {
 			a = &AsyncDoc{}

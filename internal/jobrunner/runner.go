@@ -1,17 +1,18 @@
-// Package jobrunner owns the async task lifecycle: polling, settlement,
-// cancellation and content resolution. Adapters only convert request/response
-// shapes.
+// Package jobrunner owns the async task lifecycle: polling, settlement and
+// content resolution. Adapters only convert request/response shapes.
 package jobrunner
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/easy-gateway/easy-gateway/internal/auth"
@@ -22,6 +23,7 @@ import (
 	"github.com/easy-gateway/easy-gateway/internal/protocol"
 	"github.com/easy-gateway/easy-gateway/internal/provider"
 	"github.com/easy-gateway/easy-gateway/internal/retry"
+	"github.com/easy-gateway/easy-gateway/internal/secure"
 	"github.com/easy-gateway/easy-gateway/internal/ssrf"
 	"github.com/easy-gateway/easy-gateway/internal/store"
 )
@@ -42,6 +44,9 @@ type Config struct {
 	AllowPrivate bool
 	Heartbeat    time.Duration
 	CallbackBase string
+	// WebhookSecret verifies upstream callback signatures declared by an
+	// adapter. Nil disables verification.
+	WebhookSecret *secure.HMAC
 }
 
 // Runner polls jobs.
@@ -66,156 +71,15 @@ func New(cfg Config) *Runner {
 	return &Runner{cfg: cfg}
 }
 
-// Cancel asks the upstream to stop a task and marks it canceled locally.
-func (r *Runner) Cancel(ctx context.Context, job *store.AsyncJob) *protocol.GatewayError {
-	lp, ok := r.cfg.Registry.Get(job.PluginID)
-	if !ok {
-		return protocol.NewError(protocol.ClassModelNotFound, "provider_gone", "provider not loaded")
-	}
-	model, found := findModel(lp.Spec, job.ModelID)
-	if !found {
-		return protocol.NewError(protocol.ClassModelNotFound, "model_gone", "model not declared")
-	}
-	// The adapter's cancel stage builds the request; the declarative
-	// asyncJob.cancel is the fallback when no hook is implemented.
-	up, handled := r.cancelRequest(ctx, lp, model, job)
-	if !handled {
-		path := ""
-		if model.AsyncJob != nil && model.AsyncJob.Cancel != nil {
-			path = strings.ReplaceAll(model.AsyncJob.Cancel.PathTemplate, "{jobId}", url.PathEscape(job.JobID))
-		}
-		if path == "" {
-			if err := r.cfg.Store.CancelJob(ctx, job.ID); err != nil {
-				return protocol.NewError(protocol.ClassGateway, "cancel_failed", err.Error())
-			}
-			return nil
-		}
-		up = &endpoint.UpstreamRequest{URL: joinURL(lp.Spec.BaseURL, path), Method: "POST",
-			Headers: map[string]string{}, Query: map[string]string{}}
-	}
-	if up != nil {
-		if key, ok := r.keyFor(ctx, job); ok && key != nil {
-			_ = r.cfg.Auth.Apply(ctx, lp.Spec, auth.KeyMaterial{ID: key.ID, Secret: key.Secret, Config: key.Config},
-				&auth.Request{URL: up.URL, Headers: up.Headers, Query: up.Query})
-		}
-		if err := ssrf.CheckURL(up.URL, r.cfg.AllowPrivate); err == nil {
-			req, err := http.NewRequestWithContext(ctx, orPost(up.Method), up.URL, nil)
-			if err == nil {
-				for k, v := range up.Headers {
-					req.Header.Set(k, v)
-				}
-				if resp, err := r.cfg.HTTP.Do(req); err == nil {
-					body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-					resp.Body.Close()
-					if resp.StatusCode/100 == 2 {
-						// The cancel response may carry state the adapter wants
-						// to observe; run the stage response hooks.
-						r.cancelResponse(ctx, job, resp, body)
-					}
-				}
-			}
-		}
-	}
-	if err := r.cfg.Store.CancelJob(ctx, job.ID); err != nil {
-		return protocol.NewError(protocol.ClassGateway, "cancel_failed", err.Error())
-	}
-	return nil
-}
-
-// cancelRequest runs the cancel stage hooks. handled is false when the adapter
-// implements no cancel hook, so the caller falls back to the declaration.
-func (r *Runner) cancelRequest(ctx context.Context, lp *provider.LoadedProvider, model provider.ModelSpec, job *store.AsyncJob) (*endpoint.UpstreamRequest, bool) {
-	if !lp.HasHooks {
-		return nil, false
-	}
-	sess, err := acquire(lp)
-	if err != nil {
-		return nil, false
-	}
-	defer sess.Release()
-	if !sess.Has("beforeCancel") && !sess.Has("afterCancel") {
-		return nil, false
-	}
-
-	doc := &jsengine.CtxDoc{Kind: string(model.Kind), TraceID: job.ID}
-	jsengine.ApplySnapshot(doc, decodeSnapshot(job))
-	if doc.Async == nil {
-		doc.Async = &jsengine.AsyncDoc{}
-	}
-	doc.Async.JobID = job.JobID
-	doc.Async.Status = protocol.JobStatus(job.Status)
-	doc.Request = jsengine.RequestDoc{BaseURL: lp.Spec.BaseURL, Method: "POST",
-		Headers: map[string]string{}, Query: map[string]string{}}
-	if err := jsengine.InitSession(sess, doc); err != nil {
-		return nil, false
-	}
-	// Request side: beforeCancel.
-	if _, ge := jsengine.CallHook(sess, lp.Spec.BaseURL, "beforeCancel"); ge != nil {
-		r.cfg.Log.Warn("beforeCancel", "job", job.ID, "err", ge.Message)
-	}
-	rb, err := jsengine.ReadCtx(sess)
-	if err != nil || rb.Request == nil {
-		return nil, true
-	}
-	if rb.Request.URL == "" {
-		return nil, true
-	}
-	return requestFromDoc(rb.Request), true
-}
-
-// cancelResponse runs the cancel stage's response hooks against the raw
-// upstream response.
-func (r *Runner) cancelResponse(ctx context.Context, job *store.AsyncJob, resp *http.Response, body []byte) {
-	lp, ok := r.cfg.Registry.Get(job.PluginID)
-	if !ok || lp.Spec == nil || !lp.HasHooks {
-		return
-	}
-	model, found := findModel(lp.Spec, job.ModelID)
-	if !found {
-		return
-	}
-	sess, err := acquire(lp)
-	if err != nil {
-		return
-	}
-	defer sess.Release()
-
-	doc := &jsengine.CtxDoc{Kind: string(model.Kind), TraceID: job.ID}
-	jsengine.ApplySnapshot(doc, decodeSnapshot(job))
-	if doc.Async == nil {
-		doc.Async = &jsengine.AsyncDoc{}
-	}
-	doc.Async.JobID = job.JobID
-	doc.Async.Status = protocol.JobStatus(job.Status)
-	if err := jsengine.InitSession(sess, doc); err != nil {
-		return
-	}
-	var parsed any
-	_ = json.Unmarshal(body, &parsed)
-	respDoc := &jsengine.ResponseDoc{Status: resp.StatusCode, Headers: headerMap(resp.Header), JSON: parsed, Text: string(body)}
-	_ = sess.SetCtxField("response", respDoc)
-
-	// Upstream request cycle: afterCancel, then afterRequest.
-	if _, ge := jsengine.CallHook(sess, lp.Spec.BaseURL, "afterCancel"); ge != nil {
-		r.cfg.Log.Warn("afterCancel", "job", job.ID, "err", ge.Message)
-	}
-	if _, ge := jsengine.CallHook(sess, lp.Spec.BaseURL, "afterRequest"); ge != nil {
-		r.cfg.Log.Warn("afterRequest", "job", job.ID, "err", ge.Message)
-	}
-}
-
-// Run starts the worker pool until ctx is cancelled.
+// Run polls jobs until ctx is cancelled.
+//
+// One loop claims; a bounded goroutine pool runs the polls.
 func (r *Runner) Run(ctx context.Context) {
-	for i := 0; i < r.cfg.Workers; i++ {
-		go r.worker(ctx, i)
-	}
-	<-ctx.Done()
-}
+	slots := make(chan struct{}, r.cfg.Workers)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 
-func (r *Runner) worker(ctx context.Context, id int) {
-	// The claim tick bounds how long a due poll can wait. Transparent async
-	// keeps a client request open on it, so it must stay short; the query is
-	// indexed on next_poll_at and returns nothing when no job is due.
+	// The claim tick bounds how long a due poll can wait.
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -223,13 +87,31 @@ func (r *Runner) worker(ctx context.Context, id int) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			jobs, err := r.cfg.Store.ClaimJobs(ctx, r.cfg.InstanceID, 4, r.cfg.LeaseTTL)
+			// A shutdown tick can win over ctx.Done().
+			if ctx.Err() != nil {
+				return
+			}
+			free := r.cfg.Workers - len(slots)
+			if free <= 0 {
+				continue
+			}
+			jobs, err := r.cfg.Store.ClaimJobs(ctx, r.cfg.InstanceID, free, r.cfg.LeaseTTL)
 			if err != nil {
+				// A cancelled context during claim is a normal shutdown.
+				if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+					return
+				}
 				r.cfg.Log.Warn("claim jobs", "err", err)
 				continue
 			}
 			for _, job := range jobs {
-				r.pollOne(ctx, job)
+				slots <- struct{}{}
+				wg.Add(1)
+				go func(job *store.AsyncJob) {
+					defer wg.Done()
+					defer func() { <-slots }()
+					r.pollOne(ctx, job)
+				}(job)
 			}
 		}
 	}
@@ -245,7 +127,7 @@ func (r *Runner) pollOne(parent context.Context, job *store.AsyncJob) {
 		r.terminate(ctx, job, protocol.JobFailed, "provider_gone", "provider no longer loaded")
 		return
 	}
-	spec := lp.Spec
+	spec := r.providerSpec(ctx, lp, job.ProviderID)
 	model, found := findModel(spec, job.ModelID)
 	if !found {
 		r.terminate(ctx, job, protocol.JobFailed, "model_gone", "model no longer declared")
@@ -289,15 +171,15 @@ func (r *Runner) pollOne(parent context.Context, job *store.AsyncJob) {
 	if res.Size != "" {
 		job.Size = res.Size
 	}
-	if len(res.URLs) > 0 {
-		job.Result, _ = json.Marshal(map[string]any{"urls": res.URLs, "size": res.Size})
+	if res.NeedsContent || len(res.URLs) > 0 {
+		job.Result = jobResultJSON(res)
 	}
 	if res.Error != nil {
 		job.Error, _ = json.Marshal(res.Error)
 	}
 
 	if res.Status.Terminal() && !res.KeepPolling {
-		r.settleTerminal(ctx, job, spec, model)
+		r.applyTerminal(ctx, job, spec, model, res)
 		return
 	}
 	job.Attempt++
@@ -307,6 +189,36 @@ func (r *Runner) pollOne(parent context.Context, job *store.AsyncJob) {
 	if err := r.cfg.Store.UpdateJobProgress(ctx, job); err != nil {
 		r.cfg.Log.Warn("update job progress", "job", job.ID, "err", err)
 	}
+}
+
+// applyTerminal records a task's final state and settles it. applyTerminalOn is
+// the webhook form, which already holds a mounted session.
+func (r *Runner) applyTerminal(ctx context.Context, job *store.AsyncJob, spec *provider.Spec, model provider.ModelSpec, res *jsengine.AsyncDoc) {
+	r.applyTerminalOn(ctx, job, spec, model, res, nil)
+}
+
+func (r *Runner) applyTerminalOn(ctx context.Context, job *store.AsyncJob, spec *provider.Spec, model provider.ModelSpec, res *jsengine.AsyncDoc, sess *jsengine.Session) {
+	job.Status = string(res.Status)
+	if res.Progress != nil {
+		job.Progress = int(*res.Progress)
+	}
+	job.Seconds = derefFloat(res.Seconds, job.Seconds)
+	if res.Size != "" {
+		job.Size = res.Size
+	}
+	if res.NeedsContent || len(res.URLs) > 0 {
+		job.Result = jobResultJSON(res)
+	}
+	// Resolve artifacts that the poll marked as not directly usable.
+	if res.NeedsContent {
+		if target, ok := r.Content(ctx, job, nil); ok && target.URL != "" {
+			job.Result, _ = json.Marshal(map[string]any{"urls": []string{target.URL}})
+		}
+	}
+	if res.Error != nil {
+		job.Error, _ = json.Marshal(res.Error)
+	}
+	r.settleTerminalOn(ctx, job, spec, model, sess)
 }
 
 // doPoll runs one poll request through the adapter's hooks.
@@ -352,8 +264,7 @@ func (r *Runner) doPoll(ctx context.Context, lp *provider.LoadedProvider, spec *
 			},
 			Pricing: map[string]any{},
 		}
-		// Restore everything the create call knew, then override the per-call
-		// fields. adapters rely on ctx.body/state/pricing surviving the gap.
+		// Restore the create-time ctx, then set the per-call fields.
 		jsengine.ApplySnapshot(doc, decodeSnapshot(job))
 		doc.Attempt = job.Attempt + 1
 		if doc.Async == nil {
@@ -487,11 +398,30 @@ func parseAsyncJobSpec(model provider.ModelSpec, parsed any) *jsengine.AsyncDoc 
 }
 
 func (r *Runner) settleTerminal(ctx context.Context, job *store.AsyncJob, spec *provider.Spec, model provider.ModelSpec) {
+	r.settleTerminalOn(ctx, job, spec, model, nil)
+}
+
+// settleTerminalOn is settleTerminal with an optional live session. A zero spec
+// or model means the caller only knows the job row.
+func (r *Runner) settleTerminalOn(ctx context.Context, job *store.AsyncJob, spec *provider.Spec, model provider.ModelSpec, sess *jsengine.Session) {
+	if spec == nil || model.ID == "" {
+		if lp, ok := r.cfg.Registry.Get(job.PluginID); ok {
+			if spec == nil {
+				spec = r.providerSpec(ctx, lp, job.ProviderID)
+			}
+			if model.ID == "" {
+				if m, found := findModel(spec, job.ModelID); found {
+					model = m
+				}
+			}
+		}
+	}
 	// Price: the adapter's beforeSettle wins; otherwise perSecond/perImage from
 	// the declaration; otherwise the reserved amount.
 	pricing := model.Pricing
 	actual := job.ReservedMicros
-	if quote := r.runSettleHooks(ctx, job, model); quote != nil {
+	quote, quoteFXRate := r.runSettleHooksOn(ctx, job, model, sess)
+	if quote != nil {
 		actual = quote.Micros
 	} else if r.cfg.Billing != nil && pricing != nil {
 		snap, err := r.cfg.Billing.Resolve(ctx, billing.ResolveInput{
@@ -518,6 +448,11 @@ func (r *Runner) settleTerminal(ctx context.Context, job *store.AsyncJob, spec *
 	if job.Status == string(protocol.JobExpired) {
 		actual = 0 // default to full refund on timeout
 	}
+	// A failed task with refundOnFailure (the default) is refunded outright;
+	// the declarative price must not stand in for a charge.
+	if job.Status == string(protocol.JobFailed) && refund {
+		actual = 0
+	}
 
 	won, err := r.cfg.Store.FinishJob(ctx, job.ID, string(job.Status), actual,
 		job.Result, job.Error)
@@ -528,64 +463,121 @@ func (r *Runner) settleTerminal(ctx context.Context, job *store.AsyncJob, spec *
 	if !won {
 		return // another instance settled it
 	}
-	delta := actual - job.ReservedMicros
+	// Price, and take back whatever the reservation over-covered.
+	delta := job.ReservedMicros - actual
 	if delta != 0 && r.cfg.Billing != nil && job.UserID != "" {
-		_, _ = r.cfg.Billing.Reserve(ctx, job.UserID, delta)
+		keyID := ""
+		if rec, err := r.cfg.Store.GetRequest(ctx, job.RequestID); err == nil {
+			keyID = rec.GatewayKeyID
+		}
+		if delta > 0 {
+			_ = r.cfg.Billing.Refund(ctx, job.UserID, keyID, delta)
+		} else {
+			_, _ = r.cfg.Billing.Reserve(ctx, job.UserID, keyID, -delta)
+		}
 	}
 	// Close the request row the create call opened.
-	r.finishRequest(ctx, job, actual)
-	// Release the key slot held for the task.
+	r.finishRequest(ctx, job, actual, quoteFXRate)
+	// Release the key slot held for the task. The row is the source of truth:
+	// any instance may settle, and the lease is keyed by the row's owner.
 	if job.ProviderKeyID != "" && r.cfg.Keys != nil {
 		_ = r.cfg.Store.ReleaseLease(ctx, job.ProviderKeyID, r.cfg.InstanceID)
 	}
 }
 
 // runSettleHooks restores the frozen ctx at the terminal state and runs the
-// settlement hooks. This happens whether or not the client is still connected.
-func (r *Runner) runSettleHooks(ctx context.Context, job *store.AsyncJob, model provider.ModelSpec) *jsengine.SettleQuote {
+// settlement hooks, whether or not the client is still connected.
+func (r *Runner) runSettleHooks(ctx context.Context, job *store.AsyncJob, model provider.ModelSpec) (*jsengine.SettleQuote, float64) {
+	return r.runSettleHooksOn(ctx, job, model, nil)
+}
+
+// runSettleHooksOn runs the settlement hooks on a live session when the caller
+// already has one mounted; otherwise it rebuilds ctx from the snapshot.
+//
+// The returned quote is already in micro-USD; the second value is the
+// currency-per-USD rate it was written in (1 for USD, 0 when no quote).
+func (r *Runner) runSettleHooksOn(ctx context.Context, job *store.AsyncJob, model provider.ModelSpec, live *jsengine.Session) (*jsengine.SettleQuote, float64) {
 	lp, ok := r.cfg.Registry.Get(job.PluginID)
 	if !ok || lp.Spec == nil || !lp.HasHooks {
-		return nil
+		return nil, 0
 	}
-	sess, err := acquire(lp)
-	if err != nil {
-		return nil
-	}
-	defer sess.Release()
+	sess := live
+	if sess == nil {
+		s, err := acquire(lp)
+		if err != nil {
+			return nil, 0
+		}
+		defer s.Release()
+		sess = s
 
-	doc := &jsengine.CtxDoc{Kind: string(model.Kind)}
-	jsengine.ApplySnapshot(doc, decodeSnapshot(job))
-	if doc.Async == nil {
-		doc.Async = &jsengine.AsyncDoc{}
-	}
-	doc.Async.JobID = job.JobID
-	doc.Async.Status = protocol.JobStatus(job.Status)
-	doc.Async.Progress = ptrFloat(float64(job.Progress))
-	doc.Async.Seconds = ptrFloat(job.Seconds)
-	doc.Async.Size = job.Size
-	doc.Async.URLs = resultURLs(job.Result)
-	doc.Async.Error = jobError(job.Error)
-	if pricing := r.pricingDoc(ctx, model); pricing != nil {
-		doc.Pricing = pricing
-	}
-	if err := jsengine.InitSession(sess, doc); err != nil {
-		return nil
-	}
-	var quote *jsengine.SettleQuote
-	if _, ge := jsengine.CallHook(sess, lp.Spec.BaseURL, "afterUsage"); ge != nil {
-		r.cfg.Log.Warn("afterUsage", "job", job.ID, "err", ge.Message)
-	}
-	if ret, ge := jsengine.CallHook(sess, lp.Spec.BaseURL, "beforeSettle"); ge != nil {
-		r.cfg.Log.Warn("beforeSettle", "job", job.ID, "err", ge.Message)
-	} else if m, ok := ret.(map[string]any); ok {
-		if v, ok := toFloat(m["micros"]); ok {
-			quote = &jsengine.SettleQuote{Micros: int64(v)}
-			if c, ok := m["currency"].(string); ok {
-				quote.Currency = c
-			}
+		doc := &jsengine.CtxDoc{Kind: string(model.Kind)}
+		jsengine.ApplySnapshot(doc, decodeSnapshot(job))
+		if doc.Async == nil {
+			doc.Async = &jsengine.AsyncDoc{}
+		}
+		doc.Async.JobID = job.JobID
+		doc.Async.Status = protocol.JobStatus(job.Status)
+		doc.Async.Progress = ptrFloat(float64(job.Progress))
+		doc.Async.Seconds = ptrFloat(job.Seconds)
+		doc.Async.Size = job.Size
+		doc.Async.URLs = resultURLs(job.Result)
+		doc.Async.Error = jobError(job.Error)
+		if err := jsengine.InitSession(sess, doc); err != nil {
+			return nil, 0
 		}
 	}
-	return quote
+	if pricing := r.pricingDoc(ctx, model); pricing != nil {
+		_ = sess.SetCtxField("pricing", pricing)
+	}
+	spec := r.providerSpec(ctx, lp, job.ProviderID)
+	if _, ge := jsengine.CallHook(sess, spec.BaseURL, "afterUsage"); ge != nil {
+		r.cfg.Log.Warn("afterUsage", "job", job.ID, "err", ge.Message)
+	}
+	q := quoteFromHook(sess, spec.BaseURL, "beforeSettle")
+	if q == nil {
+		if rb, err := jsengine.ReadCtx(sess); err == nil {
+			q = jsengine.QuoteOf(rb.Quote)
+		}
+	}
+	if q == nil {
+		return nil, 0
+	}
+	rate, err := r.convertQuote(ctx, q)
+	if err != nil {
+		r.cfg.Log.Warn("adapter beforeSettle quote", "job", job.ID, "err", err, "currency", q.Currency)
+		return nil, 0
+	}
+	return q, rate
+}
+
+// convertQuote folds a declared-currency quote into micro-USD, returning the
+// rate used. A USD quote passes through.
+func (r *Runner) convertQuote(ctx context.Context, q *jsengine.SettleQuote) (float64, error) {
+	if q.Currency == "" || q.Currency == "USD" {
+		return 1, nil
+	}
+	if r.cfg.Billing == nil {
+		return 0, fmt.Errorf("cannot convert %s quote without billing", q.Currency)
+	}
+	micros, rate, err := r.cfg.Billing.QuoteMicroUSD(ctx, q.Currency, q.Micros)
+	if err != nil {
+		return 0, err
+	}
+	q.Micros = micros
+	return rate, nil
+}
+
+// quoteFromHook runs one settlement hook and reads its { micros } return.
+func quoteFromHook(sess *jsengine.Session, baseURL, hook string) *jsengine.SettleQuote {
+	ret, ge := jsengine.CallHook(sess, baseURL, hook)
+	if ge != nil {
+		return nil
+	}
+	m, ok := ret.(map[string]any)
+	if !ok {
+		return nil
+	}
+	return jsengine.QuoteOf(m)
 }
 
 // imageCount is the number of artifacts a job produced; image billing is per
@@ -598,7 +590,7 @@ func imageCount(job *store.AsyncJob) int64 {
 }
 
 // finishRequest closes the request row opened at creation.
-func (r *Runner) finishRequest(ctx context.Context, job *store.AsyncJob, actual int64) {
+func (r *Runner) finishRequest(ctx context.Context, job *store.AsyncJob, actual int64, quoteFXRate float64) {
 	rec, err := r.cfg.Store.GetRequest(ctx, job.RequestID)
 	if err != nil {
 		return
@@ -608,6 +600,9 @@ func (r *Runner) finishRequest(ctx context.Context, job *store.AsyncJob, actual 
 	rec.HTTPStatus = 200
 	rec.CostMicros = actual
 	rec.BillingState = "settled"
+	if quoteFXRate > 0 {
+		rec.PricingFXRate = &quoteFXRate
+	}
 	rec.FinishedAt = &now
 	rec.Seconds = job.Seconds
 	rec.Images = imageCount(job)
@@ -695,6 +690,25 @@ func acquire(lp *provider.LoadedProvider) (*jsengine.Session, error) {
 	return p.Acquire(context.Background(), 100*time.Millisecond)
 }
 
+// providerSpec resolves the spec a provider instance dials through, with the
+// operator's base_url override applied.
+func (r *Runner) providerSpec(ctx context.Context, lp *provider.LoadedProvider, providerID string) *provider.Spec {
+	if lp == nil || lp.Spec == nil {
+		return nil
+	}
+	spec := lp.Spec
+	if r.cfg.Store == nil || providerID == "" {
+		return spec
+	}
+	p, err := r.cfg.Store.GetProvider(ctx, providerID)
+	if err != nil || p.BaseURL == "" {
+		return spec
+	}
+	overridden := *spec
+	overridden.BaseURL = p.BaseURL
+	return &overridden
+}
+
 func findModel(spec *provider.Spec, id string) (provider.ModelSpec, bool) {
 	for _, m := range spec.Models {
 		if m.ID == id {
@@ -769,28 +783,25 @@ func orGet(m string) string {
 	return m
 }
 
-// requestFromDoc rebuilds an upstream request from a hook's request doc.
-func requestFromDoc(d *jsengine.RequestDoc) *endpoint.UpstreamRequest {
-	up := &endpoint.UpstreamRequest{URL: d.URL, Method: d.Method, Headers: d.Headers, Query: d.Query}
-	if d.Body != nil {
-		if b, err := json.Marshal(d.Body); err == nil {
-			up.Body = b
-		}
-	}
-	if up.Headers == nil {
-		up.Headers = map[string]string{}
-	}
-	if up.Query == nil {
-		up.Query = map[string]string{}
-	}
-	return up
-}
-
 func headerMap(h http.Header) map[string]string {
 	out := map[string]string{}
 	for k, v := range h {
 		if len(v) > 0 {
 			out[k] = v[0]
+		}
+	}
+	return out
+}
+
+// valueMap flattens url.Values to the first value each.
+func valueMap(v url.Values) map[string]string {
+	if len(v) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(v))
+	for k, vs := range v {
+		if len(vs) > 0 {
+			out[k] = vs[0]
 		}
 	}
 	return out
@@ -819,6 +830,17 @@ func asyncTimeout(spec *provider.Spec, model provider.ModelSpec) time.Duration {
 		return time.Duration(spec.AsyncDefaults.TimeoutMs) * time.Millisecond
 	}
 	return 0
+}
+
+// jobResultJSON stores the poll outcome: the artifact list, the size, and the
+// flag that says whether the URLs still need the content stage.
+func jobResultJSON(res *jsengine.AsyncDoc) json.RawMessage {
+	out := map[string]any{"urls": res.URLs, "size": res.Size}
+	if res.NeedsContent {
+		out["needsContent"] = true
+	}
+	b, _ := json.Marshal(out)
+	return b
 }
 
 func resultURLs(raw json.RawMessage) []string {

@@ -187,6 +187,8 @@ export interface ApiKey {
   user_email: string
   name: string
   prefix: string
+  /** "api" for client keys, "playground" for the account's test key. */
+  purpose: string
   status: string
   rpm_limit: number
   quota_micros: number

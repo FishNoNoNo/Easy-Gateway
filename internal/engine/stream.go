@@ -296,11 +296,12 @@ func (e *Engine) finishStream(ctx context.Context, req Request, cand router.Cand
 	// Settlement runs at the end of the stream whether or not the client is
 	// still attached. The adapter's beforeSettle gets the last word on price.
 	if sess != nil {
-		if ret, err := e.runSettleHooks(ctx, sess, &costs.usage); err != nil {
+		if ret, rate, err := e.runSettleHooks(ctx, sess, &costs.usage); err != nil {
 			e.cfg.Log.Warn("adapter beforeSettle", "err", err, "trace_id", rec.TraceID)
 		} else if ret != nil {
 			costs.actual = ret.Micros
 			costs.settleOverride = true
+			costs.quoteFXRate = rate
 		}
 	}
 

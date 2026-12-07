@@ -30,14 +30,23 @@ type User struct {
 // TableName is fixed so renaming the Go type never renames the table.
 func (User) TableName() string { return "users" }
 
+// Key purposes.
+const (
+	KeyPurposeAPI        = "api"
+	KeyPurposePlayground = "playground"
+)
+
 // GatewayKey is a client-facing API key.
 type GatewayKey struct {
-	ID          string     `gorm:"primaryKey;size:64" json:"id"`
-	UserID      string     `gorm:"index;size:64;not null" json:"user_id"`
-	Name        string     `gorm:"size:128" json:"name"`
-	KeyPrefix   string     `gorm:"index;size:32;not null" json:"key_prefix"`
-	KeyHash     string     `gorm:"uniqueIndex;size:128;not null" json:"-"`
-	Status      string     `gorm:"size:16;not null;default:active" json:"status"`
+	ID        string `gorm:"primaryKey;size:64" json:"id"`
+	UserID    string `gorm:"index;size:64;not null" json:"user_id"`
+	Name      string `gorm:"size:128" json:"name"`
+	KeyPrefix string `gorm:"index;size:32;not null" json:"key_prefix"`
+	KeyHash   string `gorm:"uniqueIndex;size:128;not null" json:"-"`
+	Purpose   string `gorm:"size:16;not null;default:api" json:"purpose"`
+	Status    string `gorm:"size:16;not null;default:active" json:"status"`
+	// SecretEnc is the encrypted plaintext of a test key.
+	SecretEnc   []byte     `json:"-"`
 	RPMLimit    int        `gorm:"not null;default:0" json:"rpm_limit"`
 	QuotaMicros Money      `gorm:"not null;default:0" json:"quota_micros"`
 	UsedMicros  Money      `gorm:"not null;default:0" json:"used_micros"`
@@ -267,22 +276,23 @@ func (Request) TableName() string { return "requests" }
 
 // AsyncJob is an asynchronous upstream task tracked by the gateway.
 type AsyncJob struct {
-	ID             string          `gorm:"primaryKey;size:64" json:"id"`
-	RequestID      int64           `gorm:"index;not null" json:"request_id"`
-	RequestCreated time.Time       `gorm:"not null" json:"request_created_at"`
-	ProviderID     string          `gorm:"size:64;not null" json:"provider_id"`
-	PluginID       string          `gorm:"size:64" json:"plugin_id"`
-	ModelID        string          `gorm:"size:128;not null" json:"model_id"`
-	ProviderKeyID  string          `gorm:"size:64;not null" json:"provider_key_id"`
-	JobID          string          `gorm:"size:255;not null" json:"job_id"`
-	Status         string          `gorm:"index;size:16;not null;default:queued" json:"status"`
-	Progress       int             `gorm:"not null;default:0" json:"progress"`
-	Seconds        float64         `gorm:"not null;default:0" json:"seconds"`
-	Size           string          `gorm:"size:32" json:"size"`
-	Result         json.RawMessage `gorm:"column:result_json;type:text;serializer:json" json:"result_json"`
-	Error          json.RawMessage `gorm:"column:error_json;type:text;serializer:json" json:"error_json"`
-	// CtxSnapshot is the adapter ctx frozen at creation time. Poll, cancel and
-	// content calls restore it instead of rebuilding an empty ctx.
+	ID             string    `gorm:"primaryKey;size:64" json:"id"`
+	RequestID      int64     `gorm:"index;not null" json:"request_id"`
+	RequestCreated time.Time `gorm:"not null" json:"request_created_at"`
+	ProviderID     string    `gorm:"size:64;not null" json:"provider_id"`
+	PluginID       string    `gorm:"size:64" json:"plugin_id"`
+	ModelID        string    `gorm:"size:128;not null" json:"model_id"`
+	// PublicModel is the client-facing name the task was created under.
+	PublicModel   string          `gorm:"size:128;not null;default:''" json:"public_model"`
+	ProviderKeyID string          `gorm:"size:64;not null" json:"provider_key_id"`
+	JobID         string          `gorm:"size:255;not null" json:"job_id"`
+	Status        string          `gorm:"index;size:16;not null;default:queued" json:"status"`
+	Progress      int             `gorm:"not null;default:0" json:"progress"`
+	Seconds       float64         `gorm:"not null;default:0" json:"seconds"`
+	Size          string          `gorm:"size:32" json:"size"`
+	Result        json.RawMessage `gorm:"column:result_json;type:text;serializer:json" json:"result_json"`
+	Error         json.RawMessage `gorm:"column:error_json;type:text;serializer:json" json:"error_json"`
+	// CtxSnapshot is the adapter ctx frozen at creation time.
 	CtxSnapshot    json.RawMessage `gorm:"column:ctx_snapshot;type:text;serializer:json" json:"ctx_snapshot,omitempty"`
 	ReservedMicros Money           `gorm:"not null;default:0" json:"reserved_micros"`
 	SettledMicros  Money           `gorm:"not null;default:0" json:"settled_micros"`

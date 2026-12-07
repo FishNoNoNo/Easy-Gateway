@@ -1,11 +1,12 @@
 import * as React from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, RefreshCw, Settings2, Terminal, Trash2, Puzzle } from 'lucide-react'
+import { Plus, RefreshCw, RotateCcw, Settings2, Terminal, Trash2, Puzzle } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
 import { DataTable, type Column } from '@/components/data-table/data-table'
 import { IconButton } from '@/components/common/icon-button'
 import { StatusSwitch } from '@/components/common/status-switch'
+import { StatusBadge } from '@/components/common/status-badge'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -217,6 +218,14 @@ function ProviderDrawer({ provider, models }: { provider: Provider; models: Mode
   const keys = useQuery({
     queryKey: ['provider-keys', provider.id],
     queryFn: () => api.providerKeys(provider.id),
+    // Poll while any key is cooling down.
+    refetchInterval: (q) => {
+      const rows = q.state.data
+      if (!rows?.some((k) => k.cooldown_until && new Date(k.cooldown_until).getTime() > Date.now())) {
+        return false
+      }
+      return 15_000
+    },
   })
 
   const [weight, setWeight] = React.useState(provider.weight)
@@ -395,12 +404,21 @@ function KeyList({
   })
   const reset = useMutation({
     mutationFn: (id: string) => api.resetProviderKey(id),
-    onSuccess: refresh,
+    onSuccess: () => {
+      toast.success('已解除冷却')
+      refresh()
+    },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : '解除失败'),
   })
   const del = useMutation({
     mutationFn: (id: string) => api.deleteProviderKey(id),
     onSuccess: refresh,
   })
+
+  // Cooling down or disabled by the router; the same recover call clears both.
+  const now = Date.now()
+  const isCooling = (k: ProviderKey) =>
+    !!k.cooldown_until && new Date(k.cooldown_until).getTime() > now
 
   if (loading) return <Skeleton className="h-16" />
 
@@ -411,21 +429,37 @@ function KeyList({
           还没有密钥。添加后该供应商才可调用。
         </p>
       )}
-      {keys.map((k) => (
+      {keys.map((k) => {
+        const cooling = isCooling(k)
+        const unavailable = cooling || k.status !== 'active'
+        return (
         <div key={k.id} className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm">
           <div className="min-w-0">
-            <div className="font-medium">{k.label || '(未命名)'}</div>
+            <div className="flex items-center gap-2 font-medium">
+              {k.label || '(未命名)'}
+              <StatusBadge status={cooling ? 'cooling' : k.status} />
+            </div>
             <div className="text-xs text-muted-foreground">
-              权重 {k.weight} · {k.status}
-              {k.cooldown_until ? ` · 冷却至 ${new Date(k.cooldown_until).toLocaleTimeString()}` : ''}
+              权重 {k.weight}
+              {cooling && k.cooldown_until
+                ? ` · 冷却至 ${new Date(k.cooldown_until).toLocaleTimeString()}`
+                : ''}
             </div>
             {k.last_error && (
               <div className="truncate text-xs text-red-600 dark:text-red-400">{k.last_error}</div>
             )}
           </div>
           <div className="flex shrink-0 gap-1">
-            {k.status !== 'active' && (
-              <Button variant="ghost" size="sm" onClick={() => reset.mutate(k.id)}>恢复</Button>
+            {unavailable && (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={reset.isPending}
+                onClick={() => reset.mutate(k.id)}
+              >
+                <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                {cooling ? '解除冷却' : '恢复'}
+              </Button>
             )}
             <Button
               variant="ghost"
@@ -438,7 +472,8 @@ function KeyList({
             </Button>
           </div>
         </div>
-      ))}
+        )
+      })}
 
       {adding ? (
         <div className="space-y-2 rounded-md border p-3">

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/easy-gateway/easy-gateway/internal/auth"
@@ -46,17 +47,15 @@ type ProviderModelRef struct {
 // request, then insert requests + async_jobs holding the key lease. If the
 // insert fails after the upstream accepted, the reservation is refunded.
 func (r *Runner) Create(ctx context.Context, in CreateInput) (*store.AsyncJob, *protocol.GatewayError) {
+	jobID := newID()
 	lp, ok := r.cfg.Registry.Get(in.Cand.Plugin)
 	if !ok {
 		return nil, protocol.NewError(protocol.ClassModelNotFound, "provider_gone", "provider not loaded")
 	}
-	spec := lp.Spec
+	spec := r.providerSpec(ctx, lp, in.Cand.Host)
 	model, found := findModel(spec, in.Cand.Model)
 	if !found {
 		return nil, protocol.NewError(protocol.ClassModelNotFound, "model_gone", "model not declared")
-	}
-	if kind := protocol.Kind(model.Kind); kind != protocol.KindVideo && model.AsyncJob == nil && !lp.HasHooks {
-		_ = kind
 	}
 
 	key, lease, err := r.cfg.Keys.Acquire(ctx, keypool.SelectReq{
@@ -85,7 +84,7 @@ func (r *Runner) Create(ctx context.Context, in CreateInput) (*store.AsyncJob, *
 
 	var reserved int64
 	var snapshot *jsengine.Snapshot
-	callback := r.callbackURL(in.TraceID)
+	callback := r.callbackURL(jobID)
 	var sess *jsengine.Session
 	if lp.HasHooks {
 		s, err := acquire(lp)
@@ -111,6 +110,10 @@ func (r *Runner) Create(ctx context.Context, in CreateInput) (*store.AsyncJob, *
 			Pricing:    map[string]any{},
 			RawBody:    string(in.Req.RawBody),
 			RawHeaders: headerMap(in.Req.Headers),
+			Client: &jsengine.ClientDoc{
+				Method: in.Req.Method, Path: in.Req.Path,
+				Query: valueMap(in.Req.Query), Headers: headerMap(in.Req.Headers),
+			},
 		}
 		if pricing := r.pricingDoc(ctx, model); pricing != nil {
 			doc.Pricing = pricing
@@ -125,8 +128,10 @@ func (r *Runner) Create(ctx context.Context, in CreateInput) (*store.AsyncJob, *
 		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "beforeRequest"); ge != nil {
 			return nil, ge
 		}
-		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "beforeCreate"); ge != nil {
-			return nil, ge
+		if rb, err := jsengine.ReadCtx(sess); err == nil && rb.Async != nil && rb.Async.Enabled {
+			if _, ge := jsengine.CallHook(sess, spec.BaseURL, "beforeCreate"); ge != nil {
+				return nil, ge
+			}
 		}
 		rb, err := jsengine.ReadCtx(sess)
 		if err != nil {
@@ -145,6 +150,17 @@ func (r *Runner) Create(ctx context.Context, in CreateInput) (*store.AsyncJob, *
 		}
 		if rb.Reserve != nil {
 			reserved = rb.Reserve.Micros
+			if rb.Reserve.Currency != "" && rb.Reserve.Currency != "USD" {
+				if r.cfg.Billing == nil {
+					return nil, protocol.NewError(protocol.ClassAdapter, "reserve_currency",
+						"cannot convert a "+rb.Reserve.Currency+" reservation without billing")
+				}
+				micros, _, err := r.cfg.Billing.QuoteMicroUSD(ctx, rb.Reserve.Currency, reserved)
+				if err != nil {
+					return nil, protocol.NewError(protocol.ClassAdapter, "reserve_currency", err.Error())
+				}
+				reserved = micros
+			}
 		}
 	}
 	if reserved == 0 && r.cfg.Billing != nil {
@@ -176,7 +192,7 @@ func (r *Runner) Create(ctx context.Context, in CreateInput) (*store.AsyncJob, *
 	}
 
 	if reserved > 0 && r.cfg.Billing != nil {
-		ok, err := r.cfg.Billing.Reserve(ctx, in.UserID, reserved)
+		ok, err := r.cfg.Billing.Reserve(ctx, in.UserID, in.GatewayKeyID, reserved)
 		if err != nil {
 			return nil, protocol.NewError(protocol.ClassGateway, "quota_error", err.Error())
 		}
@@ -211,31 +227,32 @@ func (r *Runner) Create(ctx context.Context, in CreateInput) (*store.AsyncJob, *
 	var parsed any
 	_ = json.Unmarshal(body, &parsed)
 
-	jobID := ""
+	upstreamJobID := ""
 	if sess != nil {
 		doc := &jsengine.ResponseDoc{Status: resp.StatusCode, Headers: headerMap(resp.Header), JSON: parsed}
 		_ = sess.SetCtxField("response", doc)
 		// Upstream request cycle: afterCreate, then afterRequest.
-		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "afterCreate"); ge != nil {
-			r.refund(ctx, in.UserID, in.GatewayKeyID, reserved)
-			return nil, ge
+		if rb, err := jsengine.ReadCtx(sess); err == nil && rb.Async != nil && rb.Async.Enabled {
+			if _, ge := jsengine.CallHook(sess, spec.BaseURL, "afterCreate"); ge != nil {
+				return nil, ge
+			}
 		}
 		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "afterRequest"); ge != nil {
 			r.refund(ctx, in.UserID, in.GatewayKeyID, reserved)
 			return nil, ge
 		}
 		if rb, err := jsengine.ReadCtx(sess); err == nil && rb.Async != nil {
-			jobID = rb.Async.JobID
+			upstreamJobID = rb.Async.JobID
 		}
-		// Freeze the whole ctx for the poll/cancel/content calls to restore.
+		// Freeze the whole ctx for the poll/content calls to restore.
 		if snap, err := jsengine.CaptureSnapshot(sess); err == nil {
 			snapshot = snap
 		}
 	}
-	if jobID == "" {
-		jobID = parseCreateJobID(model, parsed)
+	if upstreamJobID == "" {
+		upstreamJobID = parseCreateJobID(model, parsed)
 	}
-	if jobID == "" {
+	if upstreamJobID == "" {
 		r.refund(ctx, in.UserID, in.GatewayKeyID, reserved)
 		return nil, protocol.NewError(protocol.ClassUpstream, "upstream_no_job_id",
 			"create response did not contain a task id").WithScope(protocol.ScopeUpstream)
@@ -256,10 +273,10 @@ func (r *Runner) Create(ctx context.Context, in CreateInput) (*store.AsyncJob, *
 	}
 
 	job := &store.AsyncJob{
-		ID: newID(), RequestID: rec.ID, RequestCreated: rec.CreatedAt,
+		ID: jobID, RequestID: rec.ID, RequestCreated: rec.CreatedAt,
 		ProviderID: in.Cand.Host, PluginID: in.Cand.Plugin,
-		ModelID: in.Cand.Model, ProviderKeyID: key.ID,
-		JobID: jobID, Status: string(protocol.JobQueued), ReservedMicros: reserved,
+		ModelID: in.Cand.Model, PublicModel: in.PublicModel, ProviderKeyID: key.ID,
+		JobID: upstreamJobID, Status: string(protocol.JobQueued), ReservedMicros: reserved,
 		NextPollAt: time.Now().Add(2 * time.Second), UserID: in.UserID,
 		BillingState: "reserve", Result: []byte("{}"), Error: []byte("{}"),
 	}
@@ -283,11 +300,17 @@ func (r *Runner) refund(ctx context.Context, userID, gatewayKeyID string, micros
 	_ = r.cfg.Billing.Refund(ctx, userID, gatewayKeyID, micros)
 }
 
-func (r *Runner) callbackURL(traceID string) string {
-	if r.cfg.CallbackBase == "" {
+// CallbackURL assembles a callback address; the gateway job id is the path
+// token. Adapters may append a suffix, captured as ctx.webhook.rest.
+func CallbackURL(base, jobID string) string {
+	if base == "" || jobID == "" {
 		return ""
 	}
-	return r.cfg.CallbackBase + "/v1/_callbacks/" + traceID
+	return base + "/webhook/" + url.PathEscape(jobID)
+}
+
+func (r *Runner) callbackURL(jobID string) string {
+	return CallbackURL(r.cfg.CallbackBase, jobID)
 }
 
 func (r *Runner) pricingDoc(ctx context.Context, model provider.ModelSpec) map[string]any {
@@ -381,6 +404,4 @@ func readAll(r interface{ Read([]byte) (int, error) }) []byte {
 	return buf
 }
 
-func newID() string {
-	return time.Now().UTC().Format("20060102150405") + "-" + randHex(8)
-}
+func newID() string { return NewID() }

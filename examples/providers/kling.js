@@ -1,13 +1,5 @@
 /// <reference path="./easy-gateway.d.ts" />
-/**
- * 可灵视频适配器（阶段钩子，合并写法）
- *
- * 异步由插件声明：afterCreate 返回 { jobId }，Go 就接管轮询直到终态。
- * 客户端看到的是任务对象（/v1/videos 是任务式入口），与钩子无关。
- * beforeContent 给出产物地址，下载由 Go 做。
- *
- * ⚠️ 教学示例：字段名、状态值、认证方式以官方文档为准。
- */
+/** 可灵视频适配器示例；字段名与状态值以官方文档为准。 */
 
 defineProvider({
   apiVersion: 1,
@@ -35,7 +27,7 @@ defineProvider({
         modelField: 'model_name',
         defaults: { cfg_scale: 0.5 },
       },
-      // HTTP 200 但业务失败必须声明，否则会把失败当成功去轮询不存在的任务。
+      // 业务错误码：HTTP 200 时也按该字段判定成败。
       businessError: {
         codePath: 'code',
         okValues: [0, '0', 'SUCCEED'],
@@ -47,7 +39,6 @@ defineProvider({
 
   hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll', 'beforeContent'],
 
-  // 客户端请求 → 创建请求
   beforeRequest(ctx) {
     const b = ctx.body || {}
     const upstreamBody = {
@@ -61,8 +52,7 @@ defineProvider({
     if (b.input_reference) upstreamBody.image = normaliseImageRef(b.input_reference)
     if (ctx.async && ctx.async.callbackUrl) upstreamBody.callback_url = ctx.async.callbackUrl
 
-    // 异步任务创建前按「单价 × 预估时长」预扣，终态多退少补。
-    // ctx.pricing 已是微美元/单位，不要再乘 1e6 或汇率。
+    // ctx.pricing 为微美元/单位。
     const seconds = Number(b.seconds || 5)
     const unit = (ctx.pricing && ctx.pricing.perSecond) || 0
     ctx.reserve = {
@@ -77,7 +67,6 @@ defineProvider({
   afterCreate(ctx) {
     const d = ((ctx.response && ctx.response.json) || {}).data || {}
     if (!d.task_id) throw gw.error('upstream_no_job_id', '创建响应里没有 data.task_id')
-    // 上游创建时就可能已进入 processing，如实上报。
     return {
       jobId: d.task_id,
       status: d.task_status === 'processing' ? 'in_progress' : 'queued',
@@ -85,7 +74,6 @@ defineProvider({
     }
   },
 
-  // 每轮轮询：地址与创建不同
   beforePoll(ctx) {
     if (!ctx.async || !ctx.async.jobId) throw gw.error('missing_job_id', 'poll 阶段还没有 jobId')
     ctx.request.method = 'GET'
@@ -112,7 +100,7 @@ defineProvider({
       }
     }
 
-    // 上游字面量是 "succeed" 而非 "succeeded"，写错会卡到超时。
+    // 上游状态字面量为 "succeed"。
     if (st === 'succeed' || st === 'succeeded') {
       const videos = (d.task_result && d.task_result.videos) || []
       const first = videos[0] || {}
@@ -131,12 +119,11 @@ defineProvider({
       }
     }
 
-    // 未知状态保守继续轮询，不要当完成。
+    // 未知状态按进行中继续轮询。
     gw.log('warn', 'kling: 未知任务状态，继续轮询', { status: st, jobId: ctx.async.jobId })
     return { status: 'in_progress' }
   },
 
-  // 客户端 GET /v1/videos/{id}/content：只给地址，下载由 Go 做
   beforeContent(ctx) {
     const urls = (ctx.async && ctx.async.urls) || []
     if (!urls.length) throw gw.error('no_output', '任务尚未产出可下载的文件')

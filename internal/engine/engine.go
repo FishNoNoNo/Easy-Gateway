@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +62,9 @@ type Config struct {
 	// Jobs adopts async tasks the adapters declare on a normal request. Nil
 	// disables transparent async: an adapter that returns a jobId is an error.
 	Jobs Jobs
+	// CallbackBase is the public base URL callbacks are built from. Empty means
+	// the adapter is handed no ctx.async.callbackUrl.
+	CallbackBase string
 }
 
 // Engine is the request orchestrator.
@@ -113,6 +117,10 @@ type Request struct {
 	IdemKey      string
 	Display      string
 	DisableRetry bool
+	// AsyncJobID is the gateway job id for a task this request may create. It is
+	// generated before the upstream call so ctx.async.callbackUrl can embed it;
+	// a synchronous response simply never uses it.
+	AsyncJobID string
 }
 
 // Result is either a complete body or a stream channel.
@@ -140,6 +148,11 @@ type Jobs interface {
 func (e *Engine) Do(ctx context.Context, req Request) (Result, error) {
 	start := e.cfg.Clock.Now()
 	req.StartedAt = start
+	// The job id is generated before any upstream call: ctx.async.callbackUrl
+	// embeds it, and adopting the task later persists the row under this id.
+	if req.AsyncJobID == "" {
+		req.AsyncJobID = jobrunner.NewID()
+	}
 	if req.Deadline.IsZero() {
 		req.Deadline = start.Add(e.cfg.ClientTO)
 	}
@@ -217,21 +230,24 @@ func (e *Engine) Do(ctx context.Context, req Request) (Result, error) {
 
 // adoptAsync hands an adapter-declared task to the job runner and, for a
 // transparent endpoint, blocks until it reaches a terminal state.
-//
-// The request body is not settled here: the runner prices it at the terminal
-// state via beforeSettle, whether or not the client is still connected.
 func (e *Engine) adoptAsync(ctx context.Context, req Request, res *router.Resolution, rec *store.Request, costs *costState, h *jobrunner.AsyncHandoff) (Result, error) {
 	if e.cfg.Jobs == nil {
+		e.releaseHold(ctx, req, costs)
 		return Result{}, protocol.NewError(protocol.ClassCapability, "async_unsupported",
 			"adapter declared an async task but the job runner is disabled")
 	}
+	h.Reserved = costs.held
 	jobID, ge := e.cfg.Jobs.Adopt(ctx, h)
 	if ge != nil {
 		if h.Lease != nil {
 			h.Lease.Release() // the task never became a job row
 		}
+		// The hold never reached a job row, so this request still owns it.
+		e.releaseHold(ctx, req, costs)
 		return Result{}, ge
 	}
+	// The job row now carries the hold as its reservation.
+	costs.held = 0
 	// The client budget bounds the wait, not the task: a timeout returns 504
 	// while the worker keeps polling to the terminal state.
 	waitCtx := ctx
@@ -252,13 +268,60 @@ func (e *Engine) adoptAsync(ctx context.Context, req Request, res *router.Resolu
 
 // costState accumulates usage across attempts.
 type costState struct {
-	usage    protocol.Usage
-	reserved int64
-	actual   int64
-	snapshot *billing.Snapshot
+	usage protocol.Usage
+	// held is the outstanding quota hold taken from ctx.reserve. Attempts add
+	// to it; a failed attempt releases its own hold, and settlement converts the
+	// rest into a real charge (delta = actual - held). It is micro-USD.
+	held int64
+	// reserveFXRate is the declared-currency-per-USD rate the most recent hold
+	// was converted with, for the request row's pricing_fx_rate.
+	reserveFXRate float64
+	actual        int64
+	snapshot      *billing.Snapshot
 	// settleOverride is set when the adapter's beforeSettle returned an
 	// explicit price; settle() then leaves actual alone.
 	settleOverride bool
+	// quoteFXRate is the declared-currency-per-USD rate the adapter's quote was
+	// converted with (1 for USD). Zero means no quote priced this request.
+	quoteFXRate float64
+}
+
+// holdReserve converts a ctx.reserve and charges its quota hold.
+func (e *Engine) holdReserve(ctx context.Context, req Request, costs *costState, r *jsengine.ReserveDoc) *protocol.GatewayError {
+	if r == nil || r.Micros <= 0 || e.cfg.Billing == nil || req.UserID == "" {
+		return nil
+	}
+	micros := r.Micros
+	rate := float64(1)
+	if r.Currency != "" && r.Currency != "USD" {
+		m, rt, err := e.cfg.Billing.QuoteMicroUSD(ctx, r.Currency, micros)
+		if err != nil {
+			return protocol.NewError(protocol.ClassAdapter, "reserve_currency", err.Error())
+		}
+		micros, rate = m, rt
+	}
+	if micros <= 0 {
+		return nil
+	}
+	ok, err := e.cfg.Billing.Reserve(ctx, req.UserID, req.GatewayKeyID, micros)
+	if err != nil {
+		return protocol.NewError(protocol.ClassGateway, "quota_error", err.Error())
+	}
+	if !ok {
+		return protocol.NewError(protocol.ClassRate, "quota_exceeded", "quota exceeded").WithStatus(402)
+	}
+	costs.held += micros
+	costs.reserveFXRate = rate
+	return nil
+}
+
+// releaseHold refunds the outstanding hold.
+func (e *Engine) releaseHold(ctx context.Context, req Request, costs *costState) {
+	if costs.held <= 0 || e.cfg.Billing == nil {
+		return
+	}
+	_ = e.cfg.Billing.Refund(context.WithoutCancel(ctx), req.UserID, req.GatewayKeyID, costs.held)
+	costs.held = 0
 }
 
 // attemptChain walks priority groups, targets, keys and endpoints in order.
@@ -479,12 +542,34 @@ func (e *Engine) tryTarget(ctx context.Context, req Request, lp *provider.Loaded
 // tryOnce assembles the request (hooks included), sends it, and handles the
 // response.
 func (e *Engine) tryOnce(ctx context.Context, req Request, lp *provider.LoadedProvider, spec *provider.Spec, cand router.Candidate, ep provider.Endpoint, km auth.KeyMaterial, attempt int, rec *store.Request, costs *costState) (Result, *protocol.GatewayError) {
-	up, sess, ge := e.assemble(ctx, req, lp, spec, cand, ep, km, attempt)
+	up, sess, reserve, ge := e.assemble(ctx, req, lp, spec, cand, ep, km, attempt)
 	if ge != nil {
 		if sess != nil {
 			sess.Release()
 		}
 		return Result{}, ge
+	}
+
+	// Hold ctx.reserve before the upstream call: an adapter that declares a
+	// reservation is charged quota up front, and every failure below releases
+	// it. A held reservation survives the attempt in costs, so a retry on
+	// another key or target does not lose it.
+	before := costs.held
+	if rge := e.holdReserve(ctx, req, costs, reserve); rge != nil {
+		if sess != nil {
+			sess.Release()
+		}
+		return Result{}, rge
+	}
+	// release undoes this attempt's hold only; earlier holds stay charged until
+	// settlement, because they may belong to the attempt that succeeds.
+	settled := false
+	release := func() {
+		if settled || costs.held <= before {
+			return
+		}
+		_ = e.cfg.Billing.Refund(context.WithoutCancel(ctx), req.UserID, req.GatewayKeyID, costs.held-before)
+		costs.held = before
 	}
 
 	// Upstream timeout is capped by the client's remaining budget. A streaming
@@ -495,6 +580,13 @@ func (e *Engine) tryOnce(ctx context.Context, req Request, lp *provider.LoadedPr
 	defer func() {
 		if !streamHandoff {
 			cancel()
+		}
+	}()
+	// Registered after the cancel defer so it runs before it; a handoff owns the
+	// hold from here, and a stream settles in finishStream instead.
+	defer func() {
+		if !streamHandoff {
+			release()
 		}
 	}()
 
@@ -537,6 +629,7 @@ func (e *Engine) tryOnce(ctx context.Context, req Request, lp *provider.LoadedPr
 
 	if req.Stream && resp.StatusCode/100 == 2 && isStreaming(ep, spec) {
 		// The stream outlives this function; the loop owns the cancel func.
+		// The hold stays charged: finishStream settles against costs.held.
 		streamHandoff = true
 		res := e.handleStream(upCtx, cancel, req, lp, spec, cand, ep, km, resp, sess, rec, costs)
 		return res, nil
@@ -553,28 +646,35 @@ func (e *Engine) tryOnce(ctx context.Context, req Request, lp *provider.LoadedPr
 	if resp.StatusCode/100 != 2 {
 		return Result{}, e.classifyStatus(ctx, sess, spec, resp, body)
 	}
-	return e.handleBuffered(ctx, sess, spec, cand, ep, resp, body, rec, costs)
+	res, hge := e.handleBuffered(ctx, sess, spec, cand, ep, resp, body, rec, costs, req.AsyncJobID)
+	// A successful response owns the hold past this function: finalize settles
+	// it, or adoptAsync hands it to the job row.
+	if hge == nil {
+		settled = true
+	}
+	return res, hge
 }
 
-// assemble runs request-side hooks and builds the outbound request.
-func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedProvider, spec *provider.Spec, cand router.Candidate, ep provider.Endpoint, km auth.KeyMaterial, attempt int) (*endpoint.UpstreamRequest, *jsengine.Session, *protocol.GatewayError) {
+// assemble runs request-side hooks and builds the outbound request. It also
+// returns ctx.reserve as the adapter left it.
+func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedProvider, spec *provider.Spec, cand router.Candidate, ep provider.Endpoint, km auth.KeyMaterial, attempt int) (*endpoint.UpstreamRequest, *jsengine.Session, *jsengine.ReserveDoc, *protocol.GatewayError) {
 	up, err := endpoint.BuildUpstream(req.Req, spec, cand.Model, ep)
 	if err != nil {
-		return nil, nil, protocol.AsGateway(err, "build_upstream")
+		return nil, nil, nil, protocol.AsGateway(err, "build_upstream")
 	}
 	// Header rules apply to the client's headers first.
 	up.Headers = mergeClientHeaders(up.Headers, req.Req.Headers, spec.HeaderRules)
 
 	if !usesJS(lp) {
 		if err := e.applyAuth(ctx, spec, km, up); err != nil {
-			return nil, nil, protocol.NewError(protocol.ClassAdapter, "auth_failed", err.Error()).WithScope(protocol.ScopeProvider)
+			return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "auth_failed", err.Error()).WithScope(protocol.ScopeProvider)
 		}
-		return up, nil, nil
+		return up, nil, nil, nil
 	}
 
 	sess, err := acquireSession(ctx, lp)
 	if err != nil {
-		return nil, nil, protocol.AsGateway(err, "js_pool_busy")
+		return nil, nil, nil, protocol.AsGateway(err, "js_pool_busy")
 	}
 	doc := e.buildCtxDoc(req, spec, cand, km, ep, attempt)
 	body, _ := req.Req.Body()
@@ -588,33 +688,35 @@ func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedP
 	}
 	if err := jsengine.InitSession(sess, doc); err != nil {
 		sess.Release()
-		return nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_init", err.Error())
+		return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_init", err.Error())
 	}
 	// Request side of the first upstream call.
 	if _, ge := jsengine.CallHook(sess, spec.BaseURL, "onRequestStart"); ge != nil {
 		sess.Release()
-		return nil, nil, ge
+		return nil, nil, nil, ge
 	}
 	if _, ge := jsengine.CallHook(sess, spec.BaseURL, "beforeRequest"); ge != nil {
 		sess.Release()
-		return nil, nil, ge
+		return nil, nil, nil, ge
 	}
-	if _, ge := jsengine.CallHook(sess, spec.BaseURL, "beforeCreate"); ge != nil {
-		sess.Release()
-		return nil, nil, ge
+	if rb, err := jsengine.ReadCtx(sess); err == nil && rb.Async != nil && rb.Async.Enabled {
+		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "beforeCreate"); ge != nil {
+			sess.Release()
+			return nil, nil, nil, ge
+		}
 	}
 	rb, err := jsengine.ReadCtx(sess)
 	if err != nil {
 		sess.Release()
-		return nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_read", err.Error())
+		return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_read", err.Error())
 	}
 	up = requestFromDoc(rb.Request)
 	// Auth templates run on the final request, after hooks.
 	if err := e.applyAuth(ctx, spec, km, up); err != nil {
 		sess.Release()
-		return nil, nil, protocol.NewError(protocol.ClassAdapter, "auth_failed", err.Error()).WithScope(protocol.ScopeProvider)
+		return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "auth_failed", err.Error()).WithScope(protocol.ScopeProvider)
 	}
-	return up, sess, nil
+	return up, sess, rb.Reserve, nil
 }
 
 func (e *Engine) applyAuth(ctx context.Context, spec *provider.Spec, km auth.KeyMaterial, up *endpoint.UpstreamRequest) error {
@@ -653,11 +755,25 @@ func (e *Engine) buildCtxDoc(req Request, spec *provider.Spec, cand router.Candi
 		RawHeaders: headerMap(req.Req.Headers),
 		State:      map[string]any{},
 		Pricing:    map[string]any{},
+		Client: &jsengine.ClientDoc{
+			Method: req.Req.Method, Path: req.Req.Path,
+			Query: valueMap(req.Req.Query), Headers: headerMap(req.Req.Headers),
+		},
+	}
+	// ctx.async is always present so hooks need no nil check.
+	doc.Async = &jsengine.AsyncDoc{CallbackURL: e.callbackURL(req.AsyncJobID)}
+	if cand.Model.AsyncJob != nil {
+		doc.Async.Enabled = true
 	}
 	if costs := e.pricingForDoc(cand); costs != nil {
 		doc.Pricing = costs
 	}
 	return doc
+}
+
+// callbackURL is the callback address handed to the adapter.
+func (e *Engine) callbackURL(jobID string) string {
+	return jobrunner.CallbackURL(e.cfg.CallbackBase, jobID)
 }
 
 func (e *Engine) pricingForDoc(cand router.Candidate) map[string]any {
@@ -739,7 +855,7 @@ func acquireSession(ctx context.Context, lp *provider.LoadedProvider) (*jsengine
 }
 
 // handleBuffered parses a non-streaming response and runs response hooks.
-func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spec *provider.Spec, cand router.Candidate, ep provider.Endpoint, resp *http.Response, body []byte, rec *store.Request, costs *costState) (Result, *protocol.GatewayError) {
+func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spec *provider.Spec, cand router.Candidate, ep provider.Endpoint, resp *http.Response, body []byte, rec *store.Request, costs *costState, asyncJobID string) (Result, *protocol.GatewayError) {
 	// Binary endpoints return bytes, not JSON: proxied verbatim, with only
 	// usage-from-headers and pricing applied.
 	if isBinaryResponse(cand.Model, ep, resp.Header) {
@@ -776,10 +892,13 @@ func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spe
 			sess.Release()
 			return Result{}, protocol.NewError(protocol.ClassAdapter, "ctx_response", err.Error())
 		}
-		// Upstream request cycle: afterCreate, then afterRequest.
-		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "afterCreate"); ge != nil {
-			sess.Release()
-			return Result{}, ge
+		// Upstream request cycle: afterCreate, then afterRequest. afterCreate
+		// only runs when beforeRequest declared this request async.
+		if rb, err := jsengine.ReadCtx(sess); err == nil && rb.Async != nil && rb.Async.Enabled {
+			if _, ge := jsengine.CallHook(sess, spec.BaseURL, "afterCreate"); ge != nil {
+				sess.Release()
+				return Result{}, ge
+			}
 		}
 		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "afterRequest"); ge != nil {
 			sess.Release()
@@ -791,7 +910,7 @@ func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spe
 			return Result{
 				Status: resp.StatusCode,
 				Async: &jobrunner.AsyncHandoff{
-					JobID: rb.Async.JobID, Snapshot: snap,
+					JobID: asyncJobID, UpstreamJobID: rb.Async.JobID, Snapshot: snap,
 					Kind: string(cand.Model.Kind),
 				},
 			}, nil
@@ -810,9 +929,10 @@ func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spe
 			mergeUsage(&costs.usage, rb.Usage)
 		}
 		// Settlement hooks get the last word on price.
-		if q, err := e.runSettleHooks(ctx, sess, &costs.usage); err == nil && q != nil {
+		if q, rate, err := e.runSettleHooks(ctx, sess, &costs.usage); err == nil && q != nil {
 			costs.actual = q.Micros
 			costs.settleOverride = true
+			costs.quoteFXRate = rate
 		}
 		sess.Release()
 		if clientBody != nil {
@@ -941,34 +1061,59 @@ func (e *Engine) settle(ctx context.Context, cand router.Candidate, costs *costS
 	costs.actual = micros
 }
 
-// runSettleHooks runs the settlement-side hooks and returns the adapter quote,
-// if any. Called once per request or task, at the terminal state.
-func (e *Engine) runSettleHooks(ctx context.Context, sess *jsengine.Session, usage *protocol.Usage) (*jsengine.SettleQuote, error) {
-	var q *jsengine.SettleQuote
+// runSettleHooks runs the settlement hooks and returns the adapter quote in
+// micro-USD, with the currency-per-USD rate it was written in (1 for USD).
+func (e *Engine) runSettleHooks(ctx context.Context, sess *jsengine.Session, usage *protocol.Usage) (*jsengine.SettleQuote, float64, error) {
 	// afterUsage may return the usage object instead of writing ctx.usage.
 	if ret, ge := jsengine.CallHook(sess, "", "afterUsage"); ge != nil {
-		return q, ge
+		return nil, 0, ge
 	} else if m, ok := ret.(map[string]any); ok {
 		mergeUsage(usage, m)
 	}
+	var quote *jsengine.SettleQuote
 	if ret, ge := jsengine.CallHook(sess, "", "beforeSettle"); ge != nil {
-		return q, ge
+		return nil, 0, ge
 	} else if m, ok := ret.(map[string]any); ok {
-		if v, ok := numAny(m["micros"]); ok {
-			q = &jsengine.SettleQuote{Micros: int64(v)}
-			if c, ok := m["currency"].(string); ok {
-				q.Currency = c
-			}
-		}
+		quote = jsengine.QuoteOf(m)
 	}
 	rb, err := jsengine.ReadCtx(sess)
 	if err != nil {
-		return q, err
+		return quote, 0, err
 	}
 	if rb.Usage != nil {
 		mergeUsage(usage, rb.Usage)
 	}
-	return q, nil
+	// A hook may write ctx.quote instead of returning it.
+	if quote == nil {
+		quote = jsengine.QuoteOf(rb.Quote)
+	}
+	if quote == nil {
+		return nil, 0, nil
+	}
+	rate, err := e.convertQuote(ctx, quote)
+	if err != nil {
+		// Fall back to the declared price when no rate exists.
+		e.cfg.Log.Warn("adapter beforeSettle quote", "err", err, "currency", quote.Currency)
+		return nil, 0, nil
+	}
+	return quote, rate, nil
+}
+
+// convertQuote converts a declared-currency quote to micro-USD and reports the
+// rate used. USD quotes pass through.
+func (e *Engine) convertQuote(ctx context.Context, q *jsengine.SettleQuote) (float64, error) {
+	if q.Currency == "" || q.Currency == "USD" {
+		return 1, nil
+	}
+	if e.cfg.Billing == nil {
+		return 0, fmt.Errorf("cannot convert %s quote without billing", q.Currency)
+	}
+	micros, rate, err := e.cfg.Billing.QuoteMicroUSD(ctx, q.Currency, q.Micros)
+	if err != nil {
+		return 0, err
+	}
+	q.Micros = micros
+	return rate, nil
 }
 
 func (e *Engine) finalize(ctx context.Context, req Request, rec *store.Request, costs *costState, ok bool) error {
@@ -985,6 +1130,12 @@ func (e *Engine) finalize(ctx context.Context, req Request, rec *store.Request, 
 	if costs.snapshot != nil {
 		rec.CostMicros = costs.actual
 		rec.PricingFXRate = &costs.snapshot.PricingFXRate
+		if costs.quoteFXRate > 0 {
+			// The quote's own currency rate, not the declared price's.
+			rec.PricingFXRate = &costs.quoteFXRate
+		} else if costs.reserveFXRate > 0 {
+			rec.PricingFXRate = &costs.reserveFXRate
+		}
 		if costs.snapshot.FXRate > 0 {
 			rec.FXRate = &costs.snapshot.FXRate
 		}
@@ -992,11 +1143,16 @@ func (e *Engine) finalize(ctx context.Context, req Request, rec *store.Request, 
 		rec.PriceSnapshot = snapJSON(costs.snapshot)
 		rec.BillingState = "settled"
 		if e.cfg.Billing != nil && req.UserID != "" {
+			delta := costs.actual - costs.held
 			_ = e.cfg.Billing.Settle(ctx, billing.SettleInput{
 				Request: rec, UserID: req.UserID, KeyID: req.GatewayKeyID,
-				Delta: costs.actual, Actual: costs.actual,
+				Delta: delta, Actual: costs.actual,
 			})
+			costs.held = 0
 		}
+	} else if costs.held > 0 {
+		// No price snapshot means settle() never ran; release the hold.
+		e.releaseHold(ctx, req, costs)
 	}
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = e.cfg.Clock.Now().UTC().Truncate(time.Millisecond)
@@ -1093,6 +1249,20 @@ func headerMap(h http.Header) map[string]string {
 	return out
 }
 
+// valueMap flattens url.Values to the first value each.
+func valueMap(v url.Values) map[string]string {
+	if len(v) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(v))
+	for k, vs := range v {
+		if len(vs) > 0 {
+			out[k] = vs[0]
+		}
+	}
+	return out
+}
+
 func detectBusinessError(body []byte, be *provider.BusinessError) (string, bool) {
 	var doc map[string]any
 	if err := json.Unmarshal(body, &doc); err != nil {
@@ -1135,19 +1305,6 @@ func lookupPath(doc map[string]any, path string) (any, bool) {
 		}
 	}
 	return cur, true
-}
-
-func numAny(v any) (float64, bool) {
-	switch n := v.(type) {
-	case float64:
-		return n, true
-	case int:
-		return float64(n), true
-	case json.Number:
-		f, err := n.Float64()
-		return f, err == nil
-	}
-	return 0, false
 }
 
 func mergeUsage(dst *protocol.Usage, m map[string]any) {

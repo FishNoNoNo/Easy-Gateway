@@ -12,9 +12,14 @@ import (
 // wire shape is OpenAI's, so OpenAI-compatible upstreams can be served from
 // RawBody without parsing anything.
 type CanonicalRequest struct {
-	Model   string
-	Kind    Kind
-	Stream  bool
+	Model  string
+	Kind   Kind
+	Stream bool
+	// Method and Path are the inbound public request line. They are not used
+	// to route; they exist so adapters can tell which client call they are
+	// answering (create vs. status vs. content) from ctx.client.
+	Method  string
+	Path    string
 	RawBody []byte
 	Headers http.Header
 	Query   url.Values

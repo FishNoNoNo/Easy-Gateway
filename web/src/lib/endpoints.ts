@@ -59,7 +59,12 @@ export const api = {
     providerId: string,
     modelId: string,
     m: { enabled?: boolean; alias?: string; pricing?: Record<string, unknown> },
-  ) => request<{ ok: string }>('PATCH', `/api/models/${providerId}/${modelId}`, m),
+  ) =>
+    request<{ ok: string }>('PATCH', '/api/models', {
+      provider_id: providerId,
+      model_id: modelId,
+      ...m,
+    }),
 
   // users
   users: (f: { page?: number; page_size?: number; q?: string; role?: string; status?: string } = {}) =>
@@ -101,6 +106,4 @@ export const api = {
   playgroundProxy: (path: string, payload: unknown) =>
     request<unknown>('POST', '/api/playground/proxy', { path, payload }),
   video: (id: string) => request<unknown>('GET', `/api/playground/videos/${id}`),
-  cancelVideo: (id: string) =>
-    request<{ ok: string }>('POST', `/api/playground/videos/${id}/cancel`),
 }

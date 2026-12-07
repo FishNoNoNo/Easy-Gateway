@@ -150,21 +150,19 @@ type AsyncJobSpec struct {
 		TimeoutMs    int               `json:"timeoutMs,omitempty"`
 		StatusMap    map[string]string `json:"statusMap"`
 	} `json:"poll"`
-	Cancel  *AsyncCancelSpec  `json:"cancel,omitempty"`
 	Webhook *AsyncWebhookSpec `json:"webhook,omitempty"`
 	Content *AsyncContentSpec `json:"content,omitempty"`
 }
 
-// AsyncCancelSpec declares the cancel endpoint.
-type AsyncCancelSpec struct {
-	PathTemplate string `json:"pathTemplate"`
-	Method       string `json:"method,omitempty"`
-}
-
-// AsyncWebhookSpec declares webhook parsing.
+// AsyncWebhookSpec declares webhook parsing. A declared Header is required on
+// every callback and carries an HMAC-SHA256 signature over the raw body.
 type AsyncWebhookSpec struct {
-	BodyField string `json:"bodyField,omitempty"`
-	Header    string `json:"header,omitempty"`
+	Header string `json:"header,omitempty"`
+	// Encoding is the signature encoding: "hex" (default) or "base64".
+	Encoding string `json:"encoding,omitempty"`
+	// Prefix, when set, is stripped from the header value before comparing, e.g.
+	// "sha256=" for GitHub-style headers.
+	Prefix string `json:"prefix,omitempty"`
 }
 
 // AsyncContentSpec declares the artifact download endpoint.
@@ -258,8 +256,8 @@ var KnownHookNames = map[string]bool{
 	"onStreamStart": true, "onStreamEvent": true, "onStreamEnd": true,
 	"beforeCreate": true, "afterCreate": true,
 	"beforePoll": true, "afterPoll": true,
-	"beforeCancel": true, "afterCancel": true,
 	"beforeContent": true, "afterContent": true,
+	"onWebhook": true,
 }
 
 // ForbiddenModelFields are rejected at load time: aliases are a gateway
@@ -377,6 +375,13 @@ func Validate(s *Spec) []ValidationError {
 		}
 		if m.Pricing == nil && !implHasHook(s, "beforeSettle") {
 			add("missing_pricing", mp+".pricing", "required unless beforeSettle is implemented")
+		}
+		if aj := m.AsyncJob; aj != nil && aj.Webhook != nil {
+			switch aj.Webhook.Encoding {
+			case "", "hex", "base64":
+			default:
+				add("invalid_webhook", mp+".asyncJob.webhook.encoding", "expected hex or base64")
+			}
 		}
 	}
 

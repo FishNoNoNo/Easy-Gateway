@@ -173,8 +173,11 @@ func openPostgres(dsn string, gcfg *gorm.Config) (*gorm.DB, error) {
 		return nil, fmt.Errorf("open postgres: %w", err)
 	}
 	sqlDB, _ := db.DB()
+	// Idle matches open: the poll workers claim on a short tick, and a smaller
+	// idle pool reopens a connection every tick (Postgres forks a backend per
+	// connection).
 	sqlDB.SetMaxOpenConns(20)
-	sqlDB.SetMaxIdleConns(2)
+	sqlDB.SetMaxIdleConns(20)
 	sqlDB.SetConnMaxLifetime(30 * time.Minute)
 	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 	return db, nil
@@ -202,8 +205,10 @@ func openMySQL(dsn string, gcfg *gorm.Config) (*gorm.DB, error) {
 		return nil, fmt.Errorf("open mysql: %w", err)
 	}
 	sqlDB, _ := db.DB()
+	// Same reasoning as Postgres: holding idle connections avoids a setup
+	// round trip on every claim tick.
 	sqlDB.SetMaxOpenConns(20)
-	sqlDB.SetMaxIdleConns(2)
+	sqlDB.SetMaxIdleConns(20)
 	return db, nil
 }
 

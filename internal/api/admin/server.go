@@ -41,7 +41,9 @@ type Server struct {
 	Box        *secure.Box
 	Log        *slog.Logger
 	Pepper     string
-	AllowedIPs []string
+	// TestKeySecret authenticates playground calls to /v1.
+	TestKeySecret []byte
+	AllowedIPs    []string
 	// Tokens holds the signing secret and the access/refresh lifetimes.
 	Tokens TokenConfig
 }
@@ -63,10 +65,7 @@ func (s *Server) Routes(r *gin.Engine) {
 	user.GET("/playground/models", s.handlePlaygroundModels)
 	user.POST("/playground/proxy", s.handlePlaygroundProxy)
 	user.POST("/playground/stream", s.handlePlaygroundStream)
-	// Video tasks need GET (poll) and POST (cancel), so they get their own
-	// routes instead of the POST-only proxy.
 	user.GET("/playground/videos/:id", s.handlePlaygroundVideoGet)
-	user.POST("/playground/videos/:id/cancel", s.RequireCSRF(), s.handlePlaygroundVideoCancel)
 	user.GET("/models", s.handleModels)
 	user.GET("/gateway-keys", s.handleGatewayKeys)
 	user.POST("/gateway-keys", s.RequireCSRF(), s.handleCreateGatewayKey)
@@ -87,7 +86,7 @@ func (s *Server) Routes(r *gin.Engine) {
 	admin.POST("/providers/:id/reload", s.RequireCSRF(), s.handleReload)
 	admin.POST("/providers/:id/test", s.RequireCSRF(), s.handleTestProvider)
 	admin.GET("/plugins", s.handlePlugins)
-	admin.PATCH("/models/:provider/:id", s.RequireCSRF(), s.handlePatchModel)
+	admin.PATCH("/models", s.RequireCSRF(), s.handlePatchModel)
 	admin.GET("/provider-keys", s.handleProviderKeys)
 	admin.POST("/provider-keys", s.RequireCSRF(), s.handleCreateProviderKey)
 	admin.PATCH("/provider-keys/:id", s.RequireCSRF(), s.handlePatchProviderKey)
@@ -718,15 +717,22 @@ func (s *Server) handleTestProvider(c *gin.Context) {
 func (s *Server) handlePatchModel(c *gin.Context) {
 	sess := CurrentSession(c)
 	var body struct {
-		Enabled *bool           `json:"enabled"`
-		Alias   *string         `json:"alias"`
-		Pricing json.RawMessage `json:"pricing"`
+		ProviderID string          `json:"provider_id"`
+		ModelID    string          `json:"model_id"`
+		Enabled    *bool           `json:"enabled"`
+		Alias      *string         `json:"alias"`
+		Pricing    json.RawMessage `json:"pricing"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(c, 400, map[string]string{"error": "invalid body"})
 		return
 	}
-	pid, mid := c.Param("provider"), c.Param("id")
+	pid := strings.TrimSpace(body.ProviderID)
+	mid := strings.TrimSpace(body.ModelID)
+	if pid == "" || mid == "" {
+		writeJSON(c, 400, map[string]string{"error": "provider_id and model_id are required"})
+		return
+	}
 
 	if body.Enabled != nil {
 		if err := s.Store.SetModelEnabled(c.Request.Context(), pid, mid, *body.Enabled); err != nil {
@@ -997,6 +1003,10 @@ func (s *Server) handleCreateUser(c *gin.Context) {
 		writeErr(c, err)
 		return
 	}
+	// Every account gets its playground test key up front.
+	if _, err := EnsureTestKey(c.Request.Context(), s.Store, s.Box, s.Pepper, u.ID); err != nil && s.Log != nil {
+		s.Log.Warn("create test key", "user_id", u.ID, "err", err)
+	}
 	s.audit(c, sess, "user.create", u.ID, map[string]any{"email": u.Email, "role": u.Role})
 	writeJSON(c, 200, map[string]string{"id": u.ID})
 }
@@ -1076,7 +1086,8 @@ func (s *Server) handleCreateGatewayKey(c *gin.Context) {
 	}
 	k := &store.GatewayKey{
 		ID: newID("gk"), UserID: body.UserID, Name: body.Name,
-		KeyPrefix: minted.Prefix, KeyHash: minted.Hash, Status: "active",
+		KeyPrefix: minted.Prefix, KeyHash: minted.Hash,
+		Purpose: store.KeyPurposeAPI, Status: "active",
 		RPMLimit: body.RPMLimit, QuotaMicros: body.QuotaMicros,
 	}
 	if err := s.Store.CreateGatewayKey(c.Request.Context(), k); err != nil {
@@ -1213,7 +1224,7 @@ func (s *Server) handlePlaygroundStream(c *gin.Context) {
 		writeJSON(c, 400, map[string]string{"error": "path not allowed"})
 		return
 	}
-	key, err := s.playgroundKey(c.Request.Context(), sess)
+	keyID, key, err := s.testKey(c.Request.Context(), sess.UserID)
 	if err != nil {
 		writeErr(c, err)
 		return
@@ -1227,6 +1238,7 @@ func (s *Server) handlePlaygroundStream(c *gin.Context) {
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(secure.TestKeyHeader, secure.TestKeyProof(s.TestKeySecret, keyID))
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -1265,15 +1277,11 @@ func (s *Server) handlePlaygroundVideoGet(c *gin.Context) {
 	s.proxyPlayground(c, http.MethodGet, "/v1/videos/"+url.PathEscape(c.Param("id")), nil)
 }
 
-// handlePlaygroundVideoCancel proxies POST /v1/videos/:id/cancel.
-func (s *Server) handlePlaygroundVideoCancel(c *gin.Context) {
-	s.proxyPlayground(c, http.MethodPost, "/v1/videos/"+url.PathEscape(c.Param("id"))+"/cancel", []byte("{}"))
-}
-
 // proxyPlayground calls the gateway's own /v1 surface and copies the response
 // back verbatim.
 func (s *Server) proxyPlayground(c *gin.Context, method, path string, body []byte) {
-	key, err := s.playgroundKey(c.Request.Context(), CurrentSession(c))
+	sess := CurrentSession(c)
+	keyID, key, err := s.testKey(c.Request.Context(), sess.UserID)
 	if err != nil {
 		writeErr(c, err)
 		return
@@ -1289,6 +1297,7 @@ func (s *Server) proxyPlayground(c *gin.Context, method, path string, body []byt
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(secure.TestKeyHeader, secure.TestKeyProof(s.TestKeySecret, keyID))
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -1327,9 +1336,8 @@ func (s *Server) handlePlaygroundProxy(c *gin.Context) {
 		writeJSON(c, 400, map[string]string{"error": "path not allowed"})
 		return
 	}
-	// /v1 needs a gateway key; the admin session is not one, so the proxy uses
-	// an internal key owned by the admin.
-	key, err := s.playgroundKey(c.Request.Context(), sess)
+	// The proxy calls /v1 with the account's test key.
+	keyID, key, err := s.testKey(c.Request.Context(), sess.UserID)
 	if err != nil {
 		writeErr(c, err)
 		return
@@ -1343,6 +1351,7 @@ func (s *Server) handlePlaygroundProxy(c *gin.Context) {
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(secure.TestKeyHeader, secure.TestKeyProof(s.TestKeySecret, keyID))
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -1357,35 +1366,6 @@ func (s *Server) handlePlaygroundProxy(c *gin.Context) {
 	}
 	c.Status(resp.StatusCode)
 	_, _ = io.Copy(c.Writer, resp.Body)
-}
-
-// playgroundKey returns (creating on first use) a gateway key owned by the
-// signed-in admin.
-func (s *Server) playgroundKey(ctx context.Context, sess *Session) (string, error) {
-	const settingKey = "playground_api_key"
-	if raw, err := s.Store.GetSetting(ctx, settingKey); err == nil {
-		var v struct {
-			ID  string `json:"id"`
-			Raw string `json:"raw"`
-		}
-		if json.Unmarshal(raw, &v) == nil && v.Raw != "" {
-			return v.Raw, nil
-		}
-	}
-	minted, err := secure.MintGatewayKey(s.Pepper)
-	if err != nil {
-		return "", err
-	}
-	k := &store.GatewayKey{
-		ID: newID("gk"), UserID: sess.UserID, Name: "playground",
-		KeyPrefix: minted.Prefix, KeyHash: minted.Hash, Status: "active",
-	}
-	if err := s.Store.CreateGatewayKey(ctx, k); err != nil {
-		return "", err
-	}
-	blob, _ := json.Marshal(map[string]string{"id": k.ID, "raw": minted.Plaintext})
-	_ = s.Store.PutSetting(ctx, settingKey, blob)
-	return minted.Plaintext, nil
 }
 
 // handleUserDetail returns one user with roll-up numbers and recent activity.

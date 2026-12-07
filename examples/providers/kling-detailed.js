@@ -45,7 +45,6 @@ defineProvider({
   hooks: [
     'beforeCreate', 'afterCreate',
     'beforePoll', 'afterPoll',
-    'beforeCancel', 'afterCancel',
     'beforeContent', 'afterContent',
   ],
 
@@ -73,17 +72,6 @@ defineProvider({
 
   afterPoll(ctx) {
     return parsePollResponse(ctx)
-  },
-
-  beforeCancel(ctx) {
-    return {
-      method: 'POST',
-      path: '/v1/videos/text2video/' + encodeURIComponent(ctx.async.jobId) + '/cancel',
-    }
-  },
-
-  afterCancel(ctx) {
-    return { status: 'canceled' }
   },
 
   beforeContent(ctx) {
@@ -121,7 +109,7 @@ defineProvider({
             baseUrl: 'https://api-beijing.klingai.com',
           },
           provider: { config: {} },
-          async: { callbackUrl: 'https://gw.example.com/v1/videos/cb/abc' },
+          async: { callbackUrl: 'https://gw.example.com/webhook/abc123' },
           body: { prompt: '一只猫在弹钢琴', seconds: 5, size: '1280x720' },
           request: {
             baseUrl: 'https://api-beijing.klingai.com',

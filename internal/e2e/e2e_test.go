@@ -162,16 +162,20 @@ func newHarness(t *testing.T, adapters map[string]string, upstreamURL string) *h
 	}
 	hc := &http.Client{Timeout: 10 * time.Second}
 	applier := auth.New(st, testBox, hc, discardLogger{})
+	// The callback base is fixed before the server URL exists; the handler only
+	// uses the path, so a placeholder host is enough.
+	callbackBase := "http://gateway.test"
 	runner := jobrunner.New(jobrunner.Config{
 		Store: st, Registry: reg, Keys: keys, Breaker: retry.NewBreaker(retry.DefaultBreakerConfig()),
 		Billing: bill, Auth: applier, HTTP: hc, Log: log, InstanceID: "e2e", Workers: 1,
-		AllowPrivate: true,
+		AllowPrivate: true, CallbackBase: callbackBase,
+		WebhookSecret: secure.NewHMAC(testMaster),
 	})
 	eng := engine.New(engine.Config{
 		Registry: reg, Router: rt, Keys: keys, Breaker: retry.NewBreaker(retry.DefaultBreakerConfig()),
 		Billing: bill, Store: st, Auth: applier, HTTP: hc, Log: log,
 		InstanceID: "e2e", MaxAttempts: 3, UpstreamTO: 5 * time.Second, ClientTO: 10 * time.Second,
-		AllowPrivate: true, Jobs: runner,
+		AllowPrivate: true, Jobs: runner, CallbackBase: callbackBase,
 	})
 	go runner.Run(context.Background())
 	isrv := &ingress.Server{
@@ -236,6 +240,45 @@ func (h *harness) post(t *testing.T, path, body string) (*http.Response, []byte)
 	req.Header.Set("Authorization", "Bearer "+h.gatewayKey)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, b
+}
+
+func (h *harness) get(t *testing.T, path string) (*http.Response, []byte) {
+	t.Helper()
+	req, err := http.NewRequest("GET", h.srv.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+h.gatewayKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, b
+}
+
+// getNoRedirect reads a response without following its Location.
+func (h *harness) getNoRedirect(t *testing.T, path string) (*http.Response, []byte) {
+	t.Helper()
+	req, err := http.NewRequest("GET", h.srv.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+h.gatewayKey)
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

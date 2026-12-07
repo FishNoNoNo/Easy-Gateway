@@ -31,8 +31,12 @@ func (s *Store) GetJob(ctx context.Context, id string) (*AsyncJob, error) {
 // The struct + Select form keeps the serializer:json field tags in effect; a
 // map[string]any update would bind result_json/error_json as raw []byte and
 // store them as BLOBs in SQLite.
+//
+// Only unfinished jobs are updated: a stale poll that lands after another
+// instance settled the same task must not reopen it.
 func (s *Store) UpdateJobProgress(ctx context.Context, j *AsyncJob) error {
-	res := s.DB.WithContext(ctx).Model(&AsyncJob{}).Where("id = ?", j.ID).
+	res := s.DB.WithContext(ctx).Model(&AsyncJob{}).
+		Where("id = ? AND status IN ?", j.ID, []string{"queued", "in_progress"}).
 		Select("status", "progress", "seconds", "size", "result_json", "error_json",
 			"next_poll_at", "attempt", "lease_owner", "lease_expires_at").
 		Updates(j)
@@ -59,6 +63,19 @@ func (s *Store) FinishJob(ctx context.Context, id, status string, settledMicros 
 			BillingState: "settled", FinishedAt: ptrTime(time.Now().UTC()),
 			LeaseOwner: "", LeaseExpiresAt: nil,
 		})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
+// SetUpstreamJobID fills in the upstream task id a webhook supplied when the
+// create response did not carry one. An existing id is never overwritten.
+func (s *Store) SetUpstreamJobID(ctx context.Context, id, upstreamJobID string) (bool, error) {
+	res := s.DB.WithContext(ctx).Model(&AsyncJob{}).
+		Where("id = ? AND job_id = ? AND billing_state = ? AND status IN ?",
+			id, "", "reserve", []string{"queued", "in_progress"}).
+		Update("job_id", upstreamJobID)
 	if res.Error != nil {
 		return false, res.Error
 	}
@@ -122,22 +139,6 @@ func (s *Store) RenewJobLease(ctx context.Context, id, owner string, ttl time.Du
 		Update("lease_expires_at", time.Now().UTC().Add(ttl)).Error
 }
 
-// CancelJob marks a job canceled.
-func (s *Store) CancelJob(ctx context.Context, id string) error {
-	res := s.DB.WithContext(ctx).Model(&AsyncJob{}).
-		Where("id = ? AND status IN ?", id, []string{"queued", "in_progress"}).
-		Updates(map[string]any{
-			"status": "canceled", "finished_at": time.Now().UTC(), "billing_state": "settled",
-		})
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
 // ListJobsByUser lists a user's jobs for GET /v1/videos.
 func (s *Store) ListJobsByUser(ctx context.Context, userID string, limit int) ([]*AsyncJob, error) {
 	if limit <= 0 || limit > 200 {
@@ -172,7 +173,7 @@ func (s *Store) ExpireStaleJobs(ctx context.Context, olderThan time.Duration) (i
 	return res.RowsAffected, res.Error
 }
 
-// BumpJob schedules an immediate poll (webhooks are only a hint).
+// BumpJob schedules an immediate poll.
 func (s *Store) BumpJob(ctx context.Context, id string) error {
 	return s.DB.WithContext(ctx).Model(&AsyncJob{}).
 		Where("id = ? AND status IN ?", id, []string{"queued", "in_progress"}).

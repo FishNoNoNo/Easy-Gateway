@@ -1,11 +1,13 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // imageAsyncAdapter is a transparent-async image adapter: one client request,
@@ -23,6 +25,7 @@ const imageAsyncAdapter = `defineProvider({
           'afterResponse', 'beforeSettle'],
   beforeRequest(ctx) {
     const b = ctx.body || {}
+    ctx.async.enabled = true
     ctx.request.method = 'POST'
     ctx.request.url = ctx.provider.baseUrl + '/v1/images/generations'
     ctx.request.body = { prompt: b.prompt, n: Number(b.n || 1) }
@@ -128,6 +131,7 @@ const videoTaskAdapter = `defineProvider({
   }],
   hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll'],
   beforeRequest(ctx) {
+    ctx.async.enabled = true
     ctx.request.method = 'POST'
     ctx.request.url = ctx.provider.baseUrl + '/v1/videos/text2video'
     ctx.request.body = { prompt: (ctx.body || {}).prompt }
@@ -175,5 +179,342 @@ func TestEndToEndVideoTaskStyle(t *testing.T) {
 	}
 	if out["status"] != "queued" {
 		t.Fatalf("task object not returned: %s", body)
+	}
+	// The canonical object is the task's kind, and artifacts live in result.
+	if out["object"] != "video" {
+		t.Fatalf("object %v, want video: %s", out["object"], body)
+	}
+	// The create answers with the public model name; a poll must answer with the
+	// same name instead of an empty one.
+	if out["model"] != "vid-a" {
+		t.Fatalf("create model %v, want vid-a", out["model"])
+	}
+	id, _ := out["id"].(string)
+	// The name is stored on the job row, so a poll needs no second lookup.
+	row, err := h.store.GetJob(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.PublicModel != "vid-a" {
+		t.Fatalf("job row public_model %q, want vid-a", row.PublicModel)
+	}
+	// Wait for the poll worker to reach the terminal state before asserting on
+	// the artifact list.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		row, err = h.store.GetJob(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.Status == "completed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	resp, body = h.get(t, "/v1/videos/"+id)
+	if resp.StatusCode != 200 {
+		t.Fatalf("poll status %d %s", resp.StatusCode, body)
+	}
+	var polled map[string]any
+	if err := json.Unmarshal(body, &polled); err != nil {
+		t.Fatal(err)
+	}
+	if polled["model"] != "vid-a" {
+		t.Fatalf("polled model %v, want vid-a: %s", polled["model"], body)
+	}
+	if polled["object"] != "video" {
+		t.Fatalf("polled object %v, want video: %s", polled["object"], body)
+	}
+	res, _ := polled["result"].([]any)
+	if len(res) != 1 || res[0] != "https://cdn/v.mp4" {
+		t.Fatalf("polled result %v, want the artifact list: %s", polled["result"], body)
+	}
+}
+
+// needsContentAdapter marks its poll result for the content stage.
+const needsContentAdapter = `defineProvider({
+  apiVersion: 1, id: 'nc', name: 'NC', baseUrl: '{{UPSTREAM}}',
+  auth: { type: 'bearer' },
+  asyncDefaults: { intervalMs: 20, maxIntervalMs: 50, timeoutMs: 20000 },
+  models: [{ id: 'nc-a', kind: 'video', pricing: { currency: 'USD', perSecond: 0.1 } }],
+  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll', 'beforeContent'],
+  beforeRequest(ctx) {
+    ctx.async.enabled = true
+    ctx.request.method = 'POST'
+    ctx.request.url = ctx.provider.baseUrl + '/v1/videos'
+    return undefined
+  },
+  afterCreate(ctx) {
+    return { jobId: (ctx.response.json || {}).task_id, status: 'queued' }
+  },
+  beforePoll(ctx) {
+    ctx.request.method = 'GET'
+    ctx.request.url = ctx.provider.baseUrl + '/v1/videos/' + encodeURIComponent(ctx.async.jobId)
+    return undefined
+  },
+  afterPoll(ctx) {
+    const d = ctx.response.json || {}
+    if (d.status === 'done') {
+      // The upstream link is only a handle; the content stage signs the real one.
+      return { status: 'completed', urls: ['https://cdn/raw-' + d.id], needsContent: true }
+    }
+    return { status: 'in_progress' }
+  },
+  beforeContent(ctx) {
+    return { url: 'https://cdn/signed.mp4?token=abc', contentType: 'video/mp4' }
+  }
+})`
+
+func TestEndToEndNeedsContentResolvedByPollWorker(t *testing.T) {
+	var contentCalls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/v1/videos":
+			_, _ = w.Write([]byte(`{"task_id":"t9"}`))
+		case r.Method == "GET" && r.URL.Path == "/v1/videos/t9":
+			_, _ = w.Write([]byte(`{"status":"done","id":"t9"}`))
+		case r.Method == "GET" && r.URL.Path == "/cdn/signed.mp4":
+			contentCalls.Add(1)
+			_, _ = w.Write([]byte("VIDEOBYTES"))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer up.Close()
+
+	h := newHarness(t, map[string]string{"nc": needsContentAdapter}, up.URL)
+	resp, body := h.post(t, "/v1/videos", `{"model":"nc-a","prompt":"x"}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("create %d %s", resp.StatusCode, body)
+	}
+	var created map[string]any
+	_ = json.Unmarshal(body, &created)
+	id, _ := created["id"].(string)
+
+	// Wait for the poll worker to reach the terminal state.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		row, err := h.store.GetJob(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.Status == "completed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// The stored result holds the link the content stage minted, not the raw one.
+	_, body = h.get(t, "/v1/videos/"+id)
+	var job map[string]any
+	if err := json.Unmarshal(body, &job); err != nil {
+		t.Fatal(err)
+	}
+	want := "https://cdn/signed.mp4?token=abc"
+	res, _ := job["result"].([]any)
+	if len(res) != 1 || res[0] != want {
+		t.Fatalf("poll result %v, want the signed link %s: %s", job["result"], want, body)
+	}
+	if _, leaked := job["needsContent"]; leaked {
+		t.Fatalf("internal flag leaked to the client: %s", body)
+	}
+	// /content with a non-binary content stage redirects the client to the
+	// signed link instead of downloading it through the gateway.
+	resp, _ = h.getNoRedirect(t, "/v1/videos/"+id+"/content")
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("content status %d, want 302", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != want {
+		t.Fatalf("content location %q, want %q", loc, want)
+	}
+	// The poll worker already resolved the link at terminal time, so the
+	// content stage must not have to fetch the artifact.
+	if contentCalls.Load() != 0 {
+		t.Fatalf("content artifact fetched %d times, want 0", contentCalls.Load())
+	}
+}
+
+// clientAwareAdapter shapes its response by ctx.client.method.
+const clientAwareAdapter = `defineProvider({
+  apiVersion: 1, id: 'ca', name: 'CA', baseUrl: '{{UPSTREAM}}',
+  auth: { type: 'bearer' },
+  asyncDefaults: { intervalMs: 20, maxIntervalMs: 50, timeoutMs: 20000 },
+  models: [{ id: 'ca-a', kind: 'video', pricing: { currency: 'USD', perSecond: 0.1 } }],
+  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll', 'afterResponse'],
+  beforeRequest(ctx) {
+    ctx.async.enabled = true
+    ctx.request.method = 'POST'
+    ctx.request.url = ctx.provider.baseUrl + '/v1/videos'
+    ctx.request.body = { prompt: (ctx.body || {}).prompt }
+    return undefined
+  },
+  afterCreate(ctx) {
+    return { jobId: (ctx.response.json || {}).task_id, status: 'queued' }
+  },
+  beforePoll(ctx) {
+    ctx.request.method = 'GET'
+    ctx.request.url = ctx.provider.baseUrl + '/v1/videos/' + encodeURIComponent(ctx.async.jobId)
+    return undefined
+  },
+  afterPoll(ctx) {
+    const d = ctx.response.json || {}
+    if (d.status === 'done') {
+      return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'], seconds: 5 }
+    }
+    return { status: 'in_progress', progress: d.progress }
+  },
+  afterResponse(ctx) {
+    const c = ctx.client || {}
+    const t = ctx.task || {}
+    if (c.method === 'GET') {
+      // 状态查询：网关已经把任务对象放好，直接返回即可。
+      return { shape: 'status', path: c.path, urls: ctx.async.urls,
+               id: t.id, model: t.model, status: t.status }
+    }
+    return { shape: 'create', path: c.path, id: t.id, model: t.model }
+  }
+})`
+
+// TestEndToEndVideoHooksSeeClientCall checks the response-side hooks on
+// /v1/videos and that ctx.client names the call in flight.
+func TestEndToEndVideoHooksSeeClientCall(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/v1/videos":
+			_, _ = w.Write([]byte(`{"task_id":"ca1"}`))
+		case r.Method == "GET" && r.URL.Path == "/v1/videos/ca1":
+			_, _ = w.Write([]byte(`{"status":"done","progress":100}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer up.Close()
+
+	h := newHarness(t, map[string]string{"ca": clientAwareAdapter}, up.URL)
+	resp, body := h.post(t, "/v1/videos", `{"model":"ca-a","prompt":"waves"}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("create %d %s", resp.StatusCode, body)
+	}
+	var created map[string]any
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatal(err)
+	}
+	if created["shape"] != "create" || created["path"] != "/v1/videos" {
+		t.Fatalf("create did not see its own client call: %s", body)
+	}
+	if created["status"] != "queued" {
+		t.Fatalf("task status %v, want queued (canonical field kept): %s", created["status"], body)
+	}
+	id, _ := created["id"].(string)
+	if id == "" {
+		t.Fatalf("canonical id lost through the adapter patch: %s", body)
+	}
+	// ctx.task carries the gateway's own task object, so an adapter can return
+	// it verbatim instead of rebuilding id / model.
+	if created["model"] != "ca-a" {
+		t.Fatalf("ctx.task.model missing or wrong: %s", body)
+	}
+
+	// Let the poll worker reach the terminal state before reading it.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		row, err := h.store.GetJob(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.Status == "completed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	resp, body = h.get(t, "/v1/videos/"+id)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d %s", resp.StatusCode, body)
+	}
+	var polled map[string]any
+	if err := json.Unmarshal(body, &polled); err != nil {
+		t.Fatal(err)
+	}
+	if polled["shape"] != "status" || polled["path"] != "/v1/videos/"+id {
+		t.Fatalf("status read did not see its own client call: %s", body)
+	}
+	urls, _ := polled["urls"].([]any)
+	if len(urls) != 1 || urls[0] != "https://cdn/v.mp4" {
+		t.Fatalf("poll urls %v, want the completed link: %s", polled["urls"], body)
+	}
+	if polled["status"] != "completed" || polled["id"] != id {
+		t.Fatalf("canonical fields lost through the adapter patch: %s", body)
+	}
+}
+
+// plainAsyncAdapter declares no response-side hook.
+const plainAsyncAdapter = `defineProvider({
+  apiVersion: 1, id: 'pl', name: 'PL', baseUrl: '{{UPSTREAM}}',
+  auth: { type: 'bearer' },
+  asyncDefaults: { intervalMs: 20, maxIntervalMs: 50, timeoutMs: 20000 },
+  models: [{ id: 'pl-a', kind: 'image', pricing: { currency: 'USD', perImage: { default: 0.5 } } }],
+  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll'],
+  beforeRequest(ctx) {
+    ctx.async.enabled = true
+    ctx.request.method = 'POST'
+    ctx.request.url = ctx.provider.baseUrl + '/v1/images/generations'
+    return undefined
+  },
+  afterCreate(ctx) {
+    return { jobId: (ctx.response.json || {}).task_id, status: 'queued' }
+  },
+  beforePoll(ctx) {
+    ctx.request.method = 'GET'
+    ctx.request.url = ctx.provider.baseUrl + '/v1/images/tasks/' + encodeURIComponent(ctx.async.jobId)
+    return undefined
+  },
+  afterPoll(ctx) {
+    const d = ctx.response.json || {}
+    if (d.status === 'done') {
+      return { status: 'completed', progress: 100, urls: ['https://cdn/a.png', 'https://cdn/b.png'] }
+    }
+    return { status: 'in_progress', progress: d.progress }
+  }
+})`
+
+// TestEndToEndCanonicalTaskShape pins the default task body.
+func TestEndToEndCanonicalTaskShape(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/v1/images/generations":
+			_, _ = w.Write([]byte(`{"task_id":"p1"}`))
+		case r.Method == "GET" && r.URL.Path == "/v1/images/tasks/p1":
+			_, _ = w.Write([]byte(`{"status":"done"}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer up.Close()
+
+	h := newHarness(t, map[string]string{"pl": plainAsyncAdapter}, up.URL)
+	resp, body := h.post(t, "/v1/images/generations", `{"model":"pl-a","prompt":"x"}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d %s", resp.StatusCode, body)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["object"] != "image" {
+		t.Fatalf("object %v, want image: %s", out["object"], body)
+	}
+	if out["model"] != "pl-a" {
+		t.Fatalf("model %v, want pl-a: %s", out["model"], body)
+	}
+	if out["id"] == "" || out["id"] == nil {
+		t.Fatalf("id missing: %s", body)
+	}
+	if _, has := out["url"]; has {
+		t.Fatalf("legacy singular url must be gone, artifacts live in result: %s", body)
+	}
+	res, _ := out["result"].([]any)
+	if len(res) != 2 || res[0] != "https://cdn/a.png" {
+		t.Fatalf("result %v, want both artifacts: %s", out["result"], body)
 	}
 }
