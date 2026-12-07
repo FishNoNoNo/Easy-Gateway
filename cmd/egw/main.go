@@ -99,7 +99,7 @@ func run(resetAdmin bool) error {
 		return resetAdminPassword(ctx, st, cfg)
 	}
 
-	if err := ensureBootstrapAdmin(ctx, st, cfg, log); err != nil {
+	if err := ensureBootstrapAdmin(ctx, st, box, cfg, log); err != nil {
 		return err
 	}
 
@@ -147,7 +147,8 @@ func run(resetAdmin bool) error {
 		Store: st, Registry: registry, Keys: keys, Breaker: breaker,
 		Billing: bill, Auth: applier, HTTP: hc, Log: log, InstanceID: instanceID,
 		Workers: cfg.JobWorkers, AllowPrivate: cfg.AllowPrivateUpstream,
-		CallbackBase: callbackBase(cfg),
+		CallbackBase:  callbackBase(cfg),
+		WebhookSecret: secure.NewHMAC(cfg.MasterKey),
 	})
 
 	eng := engine.New(engine.Config{
@@ -156,7 +157,7 @@ func run(resetAdmin bool) error {
 		InstanceID: instanceID, MaxAttempts: cfg.MaxAttempts,
 		UpstreamTO: cfg.UpstreamTimeout, ClientTO: cfg.ClientDeadline,
 		Heartbeat: cfg.HeartbeatInterval, AllowPrivate: cfg.AllowPrivateUpstream,
-		Jobs: runner,
+		Jobs: runner, CallbackBase: callbackBase(cfg),
 	})
 
 	// Background workers.
@@ -188,7 +189,8 @@ func run(resetAdmin bool) error {
 	ingressSrv := &ingress.Server{
 		Engine: eng, Runner: runner, Router: rt, Registry: registry,
 		Store: st, Keys: keys, Log: log, Pepper: cfg.GatewayKeyPepper,
-		Limits: ingress.Limits{JSON: cfg.BodyLimitJSON, Multipart: cfg.BodyLimitMultipart},
+		TestKeySecret: secure.TestKeySecret(cfg.MasterKey),
+		Limits:        ingress.Limits{JSON: cfg.BodyLimitJSON, Multipart: cfg.BodyLimitMultipart},
 	}
 	ingressSrv.Routes(r)
 
@@ -203,6 +205,7 @@ func run(resetAdmin bool) error {
 		Store: st, Registry: registry, Router: rt, Loader: ld, Keys: keys,
 		Breaker: breaker, Billing: bill, Box: box, Log: log,
 		Pepper: cfg.GatewayKeyPepper,
+		TestKeySecret: secure.TestKeySecret(cfg.MasterKey),
 		Tokens: admin.DefaultTokenConfig(tokenSecret),
 	}
 	adminSrv.Routes(r)
@@ -290,7 +293,7 @@ func run(resetAdmin bool) error {
 }
 
 // ensureBootstrapAdmin creates admin@localhost when no user exists yet.
-func ensureBootstrapAdmin(ctx context.Context, st *store.Store, cfg config.Config, log *slog.Logger) error {
+func ensureBootstrapAdmin(ctx context.Context, st *store.Store, box *secure.Box, cfg config.Config, log *slog.Logger) error {
 	users, err := st.ListUsers(ctx)
 	if err != nil {
 		return err
@@ -314,6 +317,9 @@ func ensureBootstrapAdmin(ctx context.Context, st *store.Store, cfg config.Confi
 	}
 	if err := st.CreateUser(ctx, u); err != nil {
 		return err
+	}
+	if _, err := admin.EnsureTestKey(ctx, st, box, cfg.GatewayKeyPepper, u.ID); err != nil {
+		log.Warn("create bootstrap admin test key", "err", err)
 	}
 	if generated {
 		// stderr, not the structured logger: the logger redacts fields whose key

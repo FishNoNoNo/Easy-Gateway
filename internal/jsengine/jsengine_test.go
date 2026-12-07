@@ -73,8 +73,8 @@ func TestCompileKlingDetailedDeclaredHooksMatch(t *testing.T) {
 	if len(problems) > 0 {
 		t.Fatalf("declared/implemented mismatch: %v", problems)
 	}
-	if len(cs.Hooks) < 8 {
-		t.Fatalf("expected 8 hooks, got %v", cs.Hooks)
+	if len(cs.Hooks) < 6 {
+		t.Fatalf("expected 6 hooks, got %v", cs.Hooks)
 	}
 }
 
@@ -301,5 +301,88 @@ func TestRunSelftestFromExamples(t *testing.T) {
 		}
 		s.Release()
 		p.Close()
+	}
+}
+
+func TestOnWebhookReadsCallbackAndSettles(t *testing.T) {
+	src := `
+defineProvider({
+  apiVersion: 1, id: 'w', name: 'W', baseUrl: 'https://e.com',
+  models: [{id:'m', kind:'video', pricing:{perSecond:0.1}}],
+  hooks: ['onWebhook'],
+  onWebhook(ctx) {
+    const w = ctx.webhook
+    return {
+      status: w.body.status === 'done' ? 'completed' : 'failed',
+      urls: w.body.urls,
+      seconds: w.body.seconds,
+      raw: { rest: w.rest, q: w.query.q, sig: w.headers['X-Signature'], text: w.text },
+    }
+  },
+})
+`
+	cs, problems, err := Compile("w", "w.js", src, 256<<10)
+	if err != nil || len(problems) > 0 {
+		t.Fatalf("compile: %v %v", err, problems)
+	}
+	if !cs.Has("onWebhook") {
+		t.Fatal("onWebhook not discovered")
+	}
+	cfg := DefaultConfig(2)
+	cfg.Log = logger()
+	p, err := NewPool("w", "w.js", cfg, src, cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	s, err := p.Acquire(context.Background(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Release()
+	doc := &CtxDoc{
+		TraceID: "j1", Kind: "video",
+		Async:  &AsyncDoc{JobID: "up-1", Status: protocol.JobQueued},
+		Body:   map[string]any{"prompt": "waves"},
+		State:  map[string]any{"kept": true},
+		Webhook: &WebhookDoc{
+			Body:    map[string]any{"status": "done", "urls": []any{"https://cdn/a.mp4"}, "seconds": 4.0},
+			Text:    `{"status":"done"}`,
+			Headers: map[string]string{"X-Signature": "sig"},
+			Query:   map[string]string{"q": "1"},
+			Rest:    "kling/done",
+		},
+	}
+	if err := InitSession(s, doc); err != nil {
+		t.Fatal(err)
+	}
+	ret, ge := CallHook(s, "https://e.com", "onWebhook")
+	if ge != nil {
+		t.Fatalf("onWebhook: %v", ge.Message)
+	}
+	rb, err := ReadCtx(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rb.Async == nil || rb.Async.Status != protocol.JobCompleted {
+		t.Fatalf("status not merged: %+v", rb.Async)
+	}
+	if len(rb.Async.URLs) != 1 || rb.Async.URLs[0] != "https://cdn/a.mp4" {
+		t.Fatalf("urls: %v", rb.Async.URLs)
+	}
+	if rb.Async.Seconds == nil || *rb.Async.Seconds != 4 {
+		t.Fatalf("seconds: %v", rb.Async.Seconds)
+	}
+	m, ok := ret.(map[string]any)
+	if !ok {
+		t.Fatalf("return %T", ret)
+	}
+	raw, _ := m["raw"].(map[string]any)
+	if raw["rest"] != "kling/done" || raw["q"] != "1" || raw["sig"] != "sig" {
+		t.Fatalf("ctx.webhook fields not visible: %v", raw)
+	}
+	if rb.State["kept"] != true {
+		t.Fatal("ctx.state snapshot not visible to onWebhook")
 	}
 }

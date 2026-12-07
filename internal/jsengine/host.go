@@ -185,31 +185,34 @@ func arg2(call sobek.FunctionCall) (string, string) {
 // fields in Ctx from the .d.ts; hooks read and write it, and the engine reads
 // back the parts it needs.
 type CtxDoc struct {
-	TraceID  string `json:"traceId"`
-	Attempt  int    `json:"attempt"`
-	Kind     string `json:"kind"`
-	Stream   bool   `json:"stream"`
+	TraceID   string `json:"traceId"`
+	Attempt   int    `json:"attempt"`
+	Kind      string `json:"kind"`
+	Stream    bool   `json:"stream"`
 	RequestID string `json:"requestId"`
-	UserID   string `json:"userId,omitempty"`
+	UserID    string `json:"userId,omitempty"`
 
-	Key      KeyDoc            `json:"key"`
-	Provider ProviderDoc       `json:"provider"`
-	Model    ModelDoc          `json:"model"`
-	RawBody  string            `json:"rawBody"`
+	Key        KeyDoc            `json:"key"`
+	Provider   ProviderDoc       `json:"provider"`
+	Model      ModelDoc          `json:"model"`
+	RawBody    string            `json:"rawBody"`
 	RawHeaders map[string]string `json:"rawHeaders"`
-	Pricing  map[string]any    `json:"pricing"`
+	Pricing    map[string]any    `json:"pricing"`
 
-	Request  RequestDoc        `json:"request"`
-	Body     any               `json:"body"`
-	State    map[string]any    `json:"state"`
-	Response *ResponseDoc      `json:"response,omitempty"`
-	Content  *ContentDoc       `json:"content,omitempty"`
-	Usage    map[string]any    `json:"usage,omitempty"`
-	Quote    map[string]any    `json:"quote,omitempty"`
-	Reserve  *ReserveDoc       `json:"reserve,omitempty"`
-	Async    *AsyncDoc         `json:"async,omitempty"`
-	Error    *ErrorDoc         `json:"error,omitempty"`
-	Stop     bool              `json:"stop,omitempty"`
+	Request  RequestDoc     `json:"request"`
+	Body     any            `json:"body"`
+	State    map[string]any `json:"state"`
+	Client   *ClientDoc     `json:"client,omitempty"`
+	Task     *TaskDoc       `json:"task,omitempty"`
+	Response *ResponseDoc   `json:"response,omitempty"`
+	Content  *ContentDoc    `json:"content,omitempty"`
+	Webhook  *WebhookDoc    `json:"webhook,omitempty"`
+	Usage    map[string]any `json:"usage,omitempty"`
+	Quote    map[string]any `json:"quote,omitempty"`
+	Reserve  *ReserveDoc    `json:"reserve,omitempty"`
+	Async    *AsyncDoc      `json:"async,omitempty"`
+	Error    *ErrorDoc      `json:"error,omitempty"`
+	Stop     bool           `json:"stop,omitempty"`
 }
 
 // KeyDoc is the key projection visible to JS.
@@ -236,6 +239,29 @@ type ModelDoc struct {
 	BaseURL    string `json:"baseUrl"`
 }
 
+// ClientDoc is ctx.client: the request that started this call.
+type ClientDoc struct {
+	Method  string            `json:"method"`
+	Path    string            `json:"path"`
+	Query   map[string]string `json:"query,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+}
+
+// TaskDoc is ctx.task: the gateway's task object, projected from the job row.
+type TaskDoc struct {
+	ID         string      `json:"id"`
+	Object     string      `json:"object"`
+	PublicName string      `json:"model"`
+	Status     string      `json:"status"`
+	Progress   int         `json:"progress"`
+	Seconds    float64     `json:"seconds"`
+	Size       string      `json:"size,omitempty"`
+	URLs       []string    `json:"result,omitempty"`
+	CreatedAt  int64       `json:"createdAt"`
+	FinishedAt *int64      `json:"finishedAt,omitempty"`
+	Error      *AsyncError `json:"error,omitempty"`
+}
+
 // RequestDoc is ctx.request.
 type RequestDoc struct {
 	URL     string            `json:"url"`
@@ -255,34 +281,63 @@ type ResponseDoc struct {
 	Canonical any               `json:"canonical,omitempty"`
 }
 
-// ContentDoc is ctx.content.
+// ContentDoc is ctx.content. Binary means the URL is proxied rather than
+// redirected.
 type ContentDoc struct {
 	URL         string            `json:"url"`
 	Headers     map[string]string `json:"headers,omitempty"`
 	Filename    string            `json:"filename,omitempty"`
 	ContentType string            `json:"contentType,omitempty"`
+	Binary      bool              `json:"binary,omitempty"`
+}
+
+// WebhookDoc is ctx.webhook, present only while onWebhook runs.
+type WebhookDoc struct {
+	// Body is the parsed JSON body; nil when the callback was not JSON.
+	Body any `json:"body,omitempty"`
+	// Text is the raw body.
+	Text string `json:"text,omitempty"`
+	// Headers are the callback request headers.
+	Headers map[string]string `json:"headers,omitempty"`
+	// Query are the callback query parameters.
+	Query map[string]string `json:"query,omitempty"`
+	// Rest is the path captured by /webhook/:token/*rest, with the leading
+	// slash stripped; empty when the callback URL had no suffix.
+	Rest string `json:"rest,omitempty"`
 }
 
 // ReserveDoc is ctx.reserve.
 type ReserveDoc struct {
 	Micros int64  `json:"micros"`
 	Reason string `json:"reason,omitempty"`
+	// Currency the reservation is written in; empty or "USD" means micro-USD.
+	// Like a quote, Go converts it with the fx rate before holding quota.
+	Currency string `json:"currency,omitempty"`
 }
 
 // AsyncDoc is ctx.async. Status is typed so callers can ask it whether the
 // job reached a terminal state.
 type AsyncDoc struct {
-	JobID          string   `json:"jobId,omitempty"`
+	// Enabled is the explicit "this request is async" signal. It comes from the
+	// model's async flag or from a hook setting it during beforeRequest, and
+	// decides whether beforeCreate runs. afterCreate may also set it.
+	Enabled        bool               `json:"enabled,omitempty"`
+	JobID          string             `json:"jobId,omitempty"`
 	Status         protocol.JobStatus `json:"status,omitempty"`
-	Progress       *float64 `json:"progress,omitempty"`
-	URLs           []string `json:"urls,omitempty"`
-	Seconds        *float64 `json:"seconds,omitempty"`
-	Size           string   `json:"size,omitempty"`
-	Error          *AsyncError `json:"error,omitempty"`
-	KeepPolling    bool     `json:"keepPolling,omitempty"`
-	CallbackURL    string   `json:"callbackUrl,omitempty"`
-	Attempt        int      `json:"attempt,omitempty"`
-	PreviousStatus string   `json:"previousStatus,omitempty"`
+	Progress       *float64           `json:"progress,omitempty"`
+	URLs           []string           `json:"urls,omitempty"`
+	Seconds        *float64           `json:"seconds,omitempty"`
+	Size           string             `json:"size,omitempty"`
+	Error          *AsyncError        `json:"error,omitempty"`
+	KeepPolling    bool               `json:"keepPolling,omitempty"`
+	CallbackURL    string             `json:"callbackUrl,omitempty"`
+	Attempt        int                `json:"attempt,omitempty"`
+	PreviousStatus string             `json:"previousStatus,omitempty"`
+	// NeedsContent tells Go the poll's URLs are not directly usable: the poll
+	// worker must run the content stage to resolve them before storing the
+	// result. It never reaches the client, which reads the final links from
+	// `result`.
+	NeedsContent bool `json:"needsContent,omitempty"`
 }
 
 // AsyncError is a poll error reported by an adapter.
@@ -325,16 +380,14 @@ type ReadBack struct {
 	Async    *AsyncDoc
 	Error    *ErrorDoc
 	Stop     bool
+	Client   *ClientDoc
+	Task     *TaskDoc
 	Response *ResponseDoc
 	Content  *ContentDoc
 }
 
-// Snapshot is the full ctx persisted with an async job. Poll/cancel/content
-// calls restore it instead of rebuilding an empty ctx, so adapters keep the
-// request body, state, pricing and async progress across upstream calls.
-//
-// Key.Secret and Response are cleared before persisting: the first is a
-// credential, the second is per-call.
+// Snapshot is the ctx persisted with an async job. Key.Secret and Response are
+// not part of it.
 type Snapshot struct {
 	Kind       string            `json:"kind"`
 	UserID     string            `json:"userId,omitempty"`
@@ -345,6 +398,10 @@ type Snapshot struct {
 	RawBody    string            `json:"rawBody,omitempty"`
 	RawHeaders map[string]string `json:"rawHeaders,omitempty"`
 	Reserve    *ReserveDoc       `json:"reserve,omitempty"`
+	// Client is the public request that created the task. It is persisted so
+	// poll, content and terminal rendering all know which client call they are
+	// answering.
+	Client *ClientDoc `json:"client,omitempty"`
 }
 
 // CaptureSnapshot exports the live ctx as a job snapshot.
@@ -363,7 +420,7 @@ func CaptureSnapshot(s *Session) (*Snapshot, error) {
 	return &Snapshot{
 		Kind: doc.Kind, UserID: doc.UserID, Body: doc.Body, State: doc.State,
 		Async: doc.Async, Pricing: doc.Pricing, RawBody: doc.RawBody,
-		RawHeaders: doc.RawHeaders, Reserve: doc.Reserve,
+		RawHeaders: doc.RawHeaders, Reserve: doc.Reserve, Client: doc.Client,
 	}, nil
 }
 
@@ -372,7 +429,9 @@ func ApplySnapshot(doc *CtxDoc, s *Snapshot) {
 	if s == nil {
 		return
 	}
-	doc.Kind = s.Kind
+	if s.Kind != "" {
+		doc.Kind = s.Kind
+	}
 	if s.UserID != "" {
 		doc.UserID = s.UserID
 	}
@@ -387,6 +446,7 @@ func ApplySnapshot(doc *CtxDoc, s *Snapshot) {
 	doc.RawBody = s.RawBody
 	doc.RawHeaders = s.RawHeaders
 	doc.Reserve = s.Reserve
+	doc.Client = s.Client
 }
 
 // ReadCtx exports and decodes the live ctx.
@@ -396,17 +456,19 @@ func ReadCtx(s *Session) (*ReadBack, error) {
 		return nil, err
 	}
 	var doc struct {
-		Request  *RequestDoc     `json:"request"`
-		Body     any             `json:"body"`
-		State    map[string]any  `json:"state"`
-		Usage    map[string]any  `json:"usage"`
-		Quote    map[string]any  `json:"quote"`
-		Reserve  *ReserveDoc     `json:"reserve"`
-		Async    *AsyncDoc       `json:"async"`
-		Error    *ErrorDoc       `json:"error"`
-		Stop     bool            `json:"stop"`
-		Response *ResponseDoc    `json:"response"`
-		Content  *ContentDoc     `json:"content"`
+		Request  *RequestDoc    `json:"request"`
+		Body     any            `json:"body"`
+		State    map[string]any `json:"state"`
+		Usage    map[string]any `json:"usage"`
+		Quote    map[string]any `json:"quote"`
+		Reserve  *ReserveDoc    `json:"reserve"`
+		Async    *AsyncDoc      `json:"async"`
+		Error    *ErrorDoc      `json:"error"`
+		Stop     bool           `json:"stop"`
+		Client   *ClientDoc     `json:"client"`
+		Task     *TaskDoc       `json:"task"`
+		Response *ResponseDoc   `json:"response"`
+		Content  *ContentDoc    `json:"content"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, err
@@ -414,7 +476,8 @@ func ReadCtx(s *Session) (*ReadBack, error) {
 	return &ReadBack{
 		Request: doc.Request, Body: doc.Body, State: doc.State, Usage: doc.Usage,
 		Quote: doc.Quote, Reserve: doc.Reserve, Async: doc.Async,
-		Error: doc.Error, Stop: doc.Stop, Response: doc.Response, Content: doc.Content,
+		Error: doc.Error, Stop: doc.Stop, Client: doc.Client,
+		Task: doc.Task, Response: doc.Response, Content: doc.Content,
 	}, nil
 }
 
@@ -473,6 +536,9 @@ func ApplyAsync(a *AsyncDoc, ret any) {
 	if !ok {
 		return
 	}
+	if v, ok := m["enabled"].(bool); ok {
+		a.Enabled = v
+	}
 	if v, ok := str(m, "jobId"); ok {
 		a.JobID = v
 	}
@@ -509,19 +575,45 @@ func ApplyAsync(a *AsyncDoc, ret any) {
 	if v, ok := m["keepPolling"].(bool); ok {
 		a.KeepPolling = v
 	}
+	if v, ok := m["needsContent"].(bool); ok {
+		a.NeedsContent = v
+	}
 }
 
-// SettleQuote is the price an adapter's beforeSettle asked for.
+// SettleQuote is the price an adapter's beforeSettle asked for. Micros is
+// written in Currency; empty or "USD" means micro-USD.
 type SettleQuote struct {
 	Micros   int64  `json:"micros"`
 	Currency string `json:"currency,omitempty"`
+}
+
+// QuoteOf reads a { micros, currency } map.
+func QuoteOf(m map[string]any) *SettleQuote {
+	if m == nil {
+		return nil
+	}
+	v, ok := num(m["micros"])
+	if !ok {
+		return nil
+	}
+	q := &SettleQuote{Micros: int64(v)}
+	if c, ok := m["currency"].(string); ok {
+		q.Currency = c
+	}
+	return q
 }
 
 func num(v any) (float64, bool) {
 	switch n := v.(type) {
 	case float64:
 		return n, true
+	case float32:
+		return float64(n), true
 	case int:
+		return float64(n), true
+	case int32:
+		return float64(n), true
+	case int64:
 		return float64(n), true
 	case json.Number:
 		f, err := n.Float64()

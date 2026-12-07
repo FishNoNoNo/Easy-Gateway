@@ -236,13 +236,31 @@ func (s *Service) Settle(ctx context.Context, in SettleInput) error {
 	return nil
 }
 
-// Reserve atomically holds micros for a user. It returns false when the quota
-// would be exceeded.
-func (s *Service) Reserve(ctx context.Context, userID string, micros int64) (bool, error) {
+// Reserve atomically holds micros for a user and, when keyID is set, for the
+// gateway key too. It returns false when either quota would be exceeded.
+func (s *Service) Reserve(ctx context.Context, userID, keyID string, micros int64) (bool, error) {
 	if micros <= 0 {
 		return true, nil
 	}
-	return s.store.ChargeUser(ctx, userID, micros)
+	ok, err := s.store.ChargeUser(ctx, userID, micros)
+	if err != nil || !ok {
+		return ok, err
+	}
+	if keyID == "" {
+		return true, nil
+	}
+	ok, err = s.store.ChargeGatewayKey(ctx, keyID, micros)
+	if err != nil || !ok {
+		// Undo the user hold so the reservation is all-or-nothing.
+		if _, rerr := s.store.ChargeUser(ctx, userID, -micros); rerr != nil {
+			s.wal.Append(walRecord{Kind: "charge_user", UserID: userID, Micros: -micros, At: time.Now().UnixMilli()})
+		}
+		if err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	return true, nil
 }
 
 // Refund returns reserved micros.
@@ -490,6 +508,23 @@ func ConvertPricing(p *provider.Pricing, currencyPerUSD float64) *ResolvedPricin
 		}
 	}
 	return rp
+}
+
+// QuoteMicroUSD converts a beforeSettle quote into micro-USD, returning the
+// rate it applied (1 for USD).
+func (s *Service) QuoteMicroUSD(ctx context.Context, currency string, micros int64) (int64, float64, error) {
+	if currency == "" || currency == "USD" || micros == 0 {
+		return micros, 1, nil
+	}
+	curPerUSD, err := s.fxRate(ctx, "USD", currency)
+	if err != nil || curPerUSD <= 0 {
+		usdPerCur, err2 := s.fxRate(ctx, currency, "USD")
+		if err2 != nil || usdPerCur <= 0 {
+			return 0, 0, fmt.Errorf("no fx rate for %s->USD", currency)
+		}
+		curPerUSD = 1 / usdPerCur
+	}
+	return RoundMicros(float64(micros) / curPerUSD), curPerUSD, nil
 }
 
 // DisplayAmount converts micro-USD to a display-currency amount.

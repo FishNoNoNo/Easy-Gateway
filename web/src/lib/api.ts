@@ -16,6 +16,36 @@ export class ApiError extends Error {
 
 type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE'
 
+/**
+ * errorMessage returns a readable message from either error envelope:
+ * `{error: {message}}` on /v1, `{error: "text", code}` on the admin API.
+ */
+export function errorMessage(data: unknown, fallback: string): string {
+  if (typeof data === 'string') return data || fallback
+  if (data && typeof data === 'object') {
+    const body = data as { error?: unknown; message?: unknown }
+    if (typeof body.error === 'string' && body.error) return body.error
+    if (body.error && typeof body.error === 'object') {
+      const msg = (body.error as { message?: unknown }).message
+      if (typeof msg === 'string' && msg) return msg
+    }
+    if (typeof body.message === 'string' && body.message) return body.message
+  }
+  return fallback
+}
+
+/** errorCode reads `code` from either envelope. */
+function errorCode(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return undefined
+  const body = data as { error?: unknown; code?: unknown }
+  if (typeof body.code === 'string') return body.code
+  if (body.error && typeof body.error === 'object') {
+    const code = (body.error as { code?: unknown }).code
+    if (typeof code === 'string') return code
+  }
+  return undefined
+}
+
 // ---- refresh coordination ----
 
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
@@ -98,8 +128,8 @@ async function parse<T>(res: Response): Promise<T> {
     }
   }
   if (!res.ok) {
-    const err = data as { error?: string; code?: string } | null
-    throw new ApiError(err?.error ?? res.statusText, res.status, err?.code)
+    const statusText = res.status ? `${res.status} ${res.statusText}`.trim() : 'request failed'
+    throw new ApiError(errorMessage(data, statusText), res.status, errorCode(data))
   }
   return data as T
 }

@@ -99,7 +99,7 @@ func (s *Store) SummariseUsers(ctx context.Context, since time.Time) (map[string
 	}
 	if err := s.DB.WithContext(ctx).Model(&GatewayKey{}).
 		Select("user_id, count(*) AS n").
-		Where("status = ?", "active").
+		Where("status = ? AND purpose <> ?", "active", KeyPurposePlayground).
 		Group("user_id").Scan(&keyRows).Error; err != nil {
 		return nil, err
 	}
@@ -208,6 +208,18 @@ func (s *Store) GetGatewayKeyByHash(ctx context.Context, hash string) (*GatewayK
 	return &k, nil
 }
 
+// GetGatewayKeyByPurpose returns one key of the given purpose for a user. It is
+// how the playground finds the account's test key.
+func (s *Store) GetGatewayKeyByPurpose(ctx context.Context, userID, purpose string) (*GatewayKey, error) {
+	var k GatewayKey
+	if err := s.DB.WithContext(ctx).
+		Where("user_id = ? AND purpose = ?", userID, purpose).
+		Order("created_at").First(&k).Error; err != nil {
+		return nil, mapErr(err)
+	}
+	return &k, nil
+}
+
 // ListGatewayKeys lists keys, optionally for one user.
 func (s *Store) ListGatewayKeys(ctx context.Context, userID string) ([]*GatewayKey, error) {
 	q := s.DB.WithContext(ctx).Order("created_at DESC")
@@ -291,7 +303,7 @@ func (s *Store) ListGatewayKeysPage(ctx context.Context, userID string, page, pa
 	for _, r := range rows {
 		items = append(items, GatewayKeyView{
 			ID: r.ID, UserID: r.UserID, UserEmail: emailByID[r.UserID],
-			Name: r.Name, Prefix: r.KeyPrefix, Status: r.Status,
+			Name: r.Name, Prefix: r.KeyPrefix, Purpose: r.Purpose, Status: r.Status,
 			RPMLimit: r.RPMLimit, QuotaMicros: r.QuotaMicros, UsedMicros: r.UsedMicros,
 			ExpiresAt: r.ExpiresAt, CreatedAt: r.CreatedAt,
 		})
@@ -299,13 +311,15 @@ func (s *Store) ListGatewayKeysPage(ctx context.Context, userID string, page, pa
 	return NewPage(items, total, page, pageSize), nil
 }
 
-// GatewayKeyView is a key with its owner's email resolved.
+// GatewayKeyView is a key with its owner's email resolved. The plaintext and
+// its ciphertext are never part of a view.
 type GatewayKeyView struct {
 	ID          string     `json:"id"`
 	UserID      string     `json:"user_id"`
 	UserEmail   string     `json:"user_email"`
 	Name        string     `json:"name"`
 	Prefix      string     `json:"prefix"`
+	Purpose     string     `json:"purpose"`
 	Status      string     `json:"status"`
 	RPMLimit    int        `json:"rpm_limit"`
 	QuotaMicros int64      `json:"quota_micros"`

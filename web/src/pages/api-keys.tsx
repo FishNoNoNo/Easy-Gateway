@@ -2,6 +2,7 @@ import * as React from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Copy, Plus, Trash2 } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
 import { PageHeader } from '@/components/page-header'
 import { DataTable, type Column } from '@/components/data-table/data-table'
 import { IconButton } from '@/components/common/icon-button'
@@ -84,7 +85,12 @@ export function ApiKeysPage() {
       header: '名称',
       cell: (k) => (
         <div>
-          <div className="font-medium">{k.name || '(未命名)'}</div>
+          <div className="flex items-center gap-1.5">
+            <span className="font-medium">{k.name || '(未命名)'}</span>
+            {k.purpose === 'playground' && (
+              <Badge variant="outline" className="text-[10px]">测试密钥</Badge>
+            )}
+          </div>
           <div className="text-xs text-muted-foreground">{k.user_email || k.user_id}</div>
         </div>
       ),

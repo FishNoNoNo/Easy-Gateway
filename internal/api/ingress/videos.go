@@ -1,12 +1,14 @@
 package ingress
 
 import (
-	"encoding/json"
+	"context"
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/easy-gateway/easy-gateway/internal/jobrunner"
+	"github.com/easy-gateway/easy-gateway/internal/jsengine"
 	"github.com/easy-gateway/easy-gateway/internal/logx"
 	"github.com/easy-gateway/easy-gateway/internal/protocol"
 	"github.com/easy-gateway/easy-gateway/internal/store"
@@ -50,7 +52,25 @@ func (s *Server) handleVideoCreate(c *gin.Context) {
 		writeError(c, ge)
 		return
 	}
-	writeJSON(c, 200, canonicalJob(job, res.PublicName))
+	s.writeTask(c, logx.WithTraceID(c.Request.Context(), traceID), job, res.PublicName)
+}
+
+// writeTask renders one task for the client call in flight.
+func (s *Server) writeTask(c *gin.Context, reqCtx context.Context, job *store.AsyncJob, model string) {
+	status, body, ge := s.Runner.RenderTaskFor(reqCtx, job, clientDoc(c), model)
+	if ge != nil {
+		writeError(c, ge)
+		return
+	}
+	c.Data(status, "application/json; charset=utf-8", body)
+}
+
+// clientDoc is ctx.client.
+func clientDoc(c *gin.Context) *jsengine.ClientDoc {
+	return &jsengine.ClientDoc{
+		Method: c.Request.Method, Path: c.Request.URL.Path,
+		Query: queryMap(c.Request.URL.Query()), Headers: requestHeaderMap(c.Request.Header),
+	}
 }
 
 // handleVideoGet reads local state.
@@ -65,7 +85,7 @@ func (s *Server) handleVideoGet(c *gin.Context) {
 		writeError(c, ge)
 		return
 	}
-	writeJSON(c, 200, canonicalJob(job, ""))
+	s.writeTask(c, c.Request.Context(), job, job.PublicModel)
 }
 
 func (s *Server) ownedJob(c *gin.Context, auth *Auth) (*store.AsyncJob, *protocol.GatewayError) {
@@ -93,58 +113,53 @@ func (s *Server) handleVideoContent(c *gin.Context) {
 		writeError(c, ge)
 		return
 	}
-	// The adapter's content stage may hand back a signed/fresh URL; the stored
-	// result is the fallback.
-	if target, ok := s.Runner.Content(c.Request.Context(), job); ok && target.URL != "" {
+	if target, ok := s.Runner.Content(c.Request.Context(), job, clientDoc(c)); ok && target.URL != "" {
+		if target.Binary {
+			s.proxyContent(c, target)
+			return
+		}
 		redirect(c, target.URL, http.StatusFound)
 		return
 	}
-	var result struct {
-		URLs []string `json:"urls"`
-	}
-	_ = json.Unmarshal(job.Result, &result)
-	if len(result.URLs) == 0 {
-		writeError(c, protocol.NewError(protocol.ClassModelNotFound, "no_content", "no artifact available"))
-		return
-	}
-	redirect(c, result.URLs[0], http.StatusFound)
+	s.writeTask(c, c.Request.Context(), job, job.PublicModel)
 }
 
-// handleVideoCancel forwards a cancel request through the adapter.
-func (s *Server) handleVideoCancel(c *gin.Context) {
-	auth, ge := s.authenticate(c)
+// proxyContent streams an artifact from the upstream through the gateway.
+func (s *Server) proxyContent(c *gin.Context, target *jobrunner.ContentTarget) {
+	resp, ge := s.Runner.OpenContent(c.Request.Context(), target)
 	if ge != nil {
 		writeError(c, ge)
 		return
 	}
-	job, ge := s.ownedJob(c, auth)
-	if ge != nil {
-		writeError(c, ge)
-		return
+	defer resp.Body.Close()
+
+	ct := target.ContentType
+	if ct == "" {
+		ct = resp.Header.Get("Content-Type")
 	}
-	if protocol.JobStatus(job.Status).Terminal() {
-		writeJSON(c, 200, canonicalJob(job, ""))
-		return
+	if ct == "" {
+		ct = "application/octet-stream"
 	}
-	if ge := s.Runner.Cancel(c.Request.Context(), job); ge != nil {
-		writeError(c, ge)
-		return
+	c.Header("Content-Type", ct)
+	if target.Filename != "" {
+		c.Header("Content-Disposition", `attachment; filename="`+target.Filename+`"`)
 	}
-	job.Status = string(protocol.JobCanceled)
-	writeJSON(c, 200, canonicalJob(job, ""))
+	if cl := resp.Header.Get("Content-Length"); cl != "" {
+		c.Header("Content-Length", cl)
+	}
+	c.Status(resp.StatusCode)
+	_, _ = io.Copy(c.Writer, resp.Body)
 }
 
-// handleVideoCallback turns a webhook into an immediate poll trigger.
-func (s *Server) handleVideoCallback(c *gin.Context) {
-	// The token is the gateway job id, which embeds a random suffix. A callback
-	// only wakes the poller; it never sets a status.
-	job, err := s.Store.GetJob(c.Request.Context(), c.Param("token"))
-	if err != nil {
-		c.Status(http.StatusNoContent)
-		return
+// requestHeaderMap flattens headers to the first value each.
+func requestHeaderMap(h http.Header) map[string]string {
+	out := map[string]string{}
+	for k, v := range h {
+		if len(v) > 0 {
+			out[k] = v[0]
+		}
 	}
-	_ = s.Store.BumpJob(c.Request.Context(), job.ID)
-	c.Status(http.StatusNoContent)
+	return out
 }
 
 // redirect answers with a status and a Location header.
@@ -152,30 +167,3 @@ func redirect(c *gin.Context, url string, status int) {
 	c.Redirect(status, url)
 }
 
-func canonicalJob(job *store.AsyncJob, model string) map[string]any {
-	out := map[string]any{
-		"id": job.ID, "object": "video", "created_at": job.CreatedAt.Unix(),
-		"status": job.Status, "progress": job.Progress, "model": model,
-		"seconds": job.Seconds,
-	}
-	if job.Size != "" {
-		out["size"] = job.Size
-	}
-	var result struct {
-		URLs []string `json:"urls"`
-	}
-	_ = json.Unmarshal(job.Result, &result)
-	if len(result.URLs) > 0 {
-		out["url"] = result.URLs[0]
-	}
-	if len(job.Error) > 2 && string(job.Error) != "{}" {
-		var e map[string]any
-		if json.Unmarshal(job.Error, &e) == nil && len(e) > 0 {
-			out["error"] = e
-		}
-	}
-	if job.FinishedAt != nil {
-		out["finished_at"] = job.FinishedAt.Unix()
-	}
-	return out
-}

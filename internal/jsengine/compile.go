@@ -218,8 +218,8 @@ var knownHooks = []string{
 	"beforeRequest", "afterRequest", "beforeResponse", "afterResponse",
 	"onStreamStart", "onStreamEvent", "onStreamEnd",
 	"beforeCreate", "afterCreate", "beforePoll", "afterPoll",
-	"beforeCancel", "afterCancel", "beforeContent", "afterContent",
-	"selftest", "healthcheck",
+	"beforePoll", "afterPoll", "beforeContent", "afterContent",
+	"onWebhook", "selftest", "healthcheck",
 }
 
 // quoteString mirrors JS quoting for error messages.

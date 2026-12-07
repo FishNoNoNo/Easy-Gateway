@@ -2,12 +2,14 @@
 package ingress
 
 import (
+	"crypto/hmac"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -33,7 +35,9 @@ type Server struct {
 	Keys     *keypool.Selector
 	Log      *slog.Logger
 	Pepper   string
-	Limits   Limits
+	// TestKeySecret authenticates the admin server's playground calls.
+	TestKeySecret []byte
+	Limits        Limits
 }
 
 // Limits holds body size caps.
@@ -57,14 +61,17 @@ func (s *Server) Routes(r *gin.Engine) {
 	v1.POST("/videos", s.handleVideoCreate)
 	v1.GET("/videos/:id", s.handleVideoGet)
 	v1.GET("/videos/:id/content", s.handleVideoContent)
-	v1.POST("/videos/:id/cancel", s.handleVideoCancel)
-	// Outside /v1/videos/:id so gin does not confuse the callback with :id.
-	v1.POST("/_callbacks/:token", s.handleVideoCallback)
 	v1.POST("/moderations", s.handleJSON(protocol.KindModeration))
 	v1.POST("/rerank", s.handleJSON(protocol.KindRerank))
 	v1.GET("/models", s.handleModels)
-	v1.GET("/models/:model", s.handleModel)
+	// Catch-all: model names may contain slashes.
+	v1.GET("/models/*model", s.handleModel)
 	v1.POST("/raw/:provider/*rest", s.handleRaw)
+
+	// Upstream callbacks. Both routes are needed because *rest requires a
+	// trailing slash.
+	r.Any("/webhook/:token", s.handleWebhook)
+	r.Any("/webhook/:token/*rest", s.handleWebhook)
 }
 
 // Auth is the resolved caller identity.
@@ -92,6 +99,16 @@ func (s *Server) authenticate(c *gin.Context) (*Auth, *protocol.GatewayError) {
 	if k.ExpiresAt != nil && time.Now().After(*k.ExpiresAt) {
 		return nil, protocol.NewError(protocol.ClassAuth, "key_expired", "API key has expired").WithStatus(401)
 	}
+	// A test key requires the admin server's proof header.
+	if k.Purpose == store.KeyPurposePlayground {
+		presented := c.Request.Header.Get(secure.TestKeyHeader)
+		expected := secure.TestKeyProof(s.TestKeySecret, k.ID)
+		if len(s.TestKeySecret) == 0 || !hmac.Equal([]byte(presented), []byte(expected)) {
+			return nil, protocol.NewError(protocol.ClassAuth, "test_key_restricted",
+				"test keys may only be used by the admin playground").WithStatus(403)
+		}
+		c.Request.Header.Del(secure.TestKeyHeader)
+	}
 	return &Auth{UserID: k.UserID, KeyID: k.ID}, nil
 }
 
@@ -116,6 +133,7 @@ func decodeCanonical(c *gin.Context, kind protocol.Kind) (*protocol.CanonicalReq
 	}
 	req := &protocol.CanonicalRequest{
 		Model: probe.Model, Kind: kind, Stream: probe.Stream,
+		Method: c.Request.Method, Path: c.Request.URL.Path,
 		Headers: c.Request.Header.Clone(), Query: c.Request.URL.Query(),
 	}
 	req.SetRawBody(body)
@@ -251,7 +269,12 @@ func (s *Server) handleModel(c *gin.Context) {
 		writeError(c, ge)
 		return
 	}
-	name := c.Param("model")
+	// The catch-all param carries its leading slash.
+	name := strings.TrimPrefix(c.Param("model"), "/")
+	if name == "" {
+		writeError(c, protocol.NewError(protocol.ClassModelNotFound, "model_not_found", "model is required"))
+		return
+	}
 	res, err := s.Router.Resolve(name)
 	if err != nil {
 		writeError(c, protocol.AsGateway(err, "model_not_found"))
@@ -291,6 +314,7 @@ func (s *Server) handleRaw(c *gin.Context) {
 	body, _ := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, s.Limits.JSON))
 	req := &protocol.CanonicalRequest{
 		Model: providerID + "/" + rest, Kind: protocol.KindRaw,
+		Method: c.Request.Method, Path: c.Request.URL.Path,
 		Headers: c.Request.Header.Clone(), Query: c.Request.URL.Query(),
 	}
 	req.SetRawBody(body)

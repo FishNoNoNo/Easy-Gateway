@@ -175,7 +175,7 @@ EG_ADMIN_BOOTSTRAP_PASSWORD=my-new-password ./egw --reset-admin
 | `EG_BODY_LIMIT_JSON_MB` | `32` | JSON 请求体上限（MB） |
 | `EG_BODY_LIMIT_MULTIPART_MB` | `200` | multipart 请求体上限（MB） |
 | `EG_JS_POOL_SIZE` | `clamp(4, 4×GOMAXPROCS, 64)` | JS 运行时池大小 |
-| `EG_JOB_WORKERS` | `8` | 异步任务轮询 worker 数 |
+| `EG_JOB_WORKERS` | `8` | 异步任务轮询并发数（单一领取循环 + 有界并发池） |
 | `EG_RETENTION_REQUESTS_DAYS` | `90` | 调用记录保留天数 |
 | `EG_CALLBACK_BASE` | 由 `EG_LISTEN` 推导 | 异步任务回调地址前缀 |
 
@@ -220,9 +220,9 @@ POST /v1/embeddings              POST /v1/images/generations
 POST /v1/images/edits            POST /v1/audio/speech
 POST /v1/audio/transcriptions    POST /v1/audio/translations
 POST /v1/videos                  GET  /v1/videos/{id}
-GET  /v1/videos/{id}/content     POST /v1/videos/{id}/cancel
+GET  /v1/videos/{id}/content
 POST /v1/moderations             POST /v1/rerank
-GET  /v1/models                  GET  /v1/models/{model}
+GET  /v1/models                  GET  /v1/models/{model...}
 POST /v1/raw/{provider}/{path...}
 ```
 
