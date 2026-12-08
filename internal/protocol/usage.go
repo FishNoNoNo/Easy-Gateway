@@ -17,7 +17,7 @@ type Usage struct {
 	// ImageSize is the requested size key used to look up perImage pricing,
 	// e.g. "1024x1024" or "1024x1024/hd".
 	ImageSize string
-	Seconds   float64
+	Duration   float64
 	Chars     int64
 	// PerRequest is set to 1 when pricing.perRequest should be applied.
 	PerRequest int64
@@ -27,7 +27,7 @@ type Usage struct {
 // IsZero reports whether no usage dimension was recorded.
 func (u Usage) IsZero() bool {
 	return u.Input == 0 && u.Output == 0 && u.Cached == 0 && u.CacheWrite == 0 &&
-		u.Reasoning == 0 && u.Images == 0 && u.Seconds == 0 && u.Chars == 0 && len(u.Units) == 0
+		u.Reasoning == 0 && u.Images == 0 && u.Duration == 0 && u.Chars == 0 && len(u.Units) == 0
 }
 
 // Add merges o into u.
@@ -39,7 +39,7 @@ func (u *Usage) Add(o Usage) {
 	u.Reasoning += o.Reasoning
 	u.Images += o.Images
 	u.PerRequest += o.PerRequest
-	u.Seconds += o.Seconds
+	u.Duration += o.Duration
 	u.Chars += o.Chars
 	if len(o.Units) > 0 {
 		if u.Units == nil {

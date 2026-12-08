@@ -184,7 +184,7 @@ func (r *Runner) canonicalTask(job *store.AsyncJob, model string) map[string]any
 	out := map[string]any{
 		"id": job.ID, "object": taskObject(r.jobKind(job)), "model": model,
 		"created_at": job.CreatedAt.Unix(), "status": job.Status,
-		"progress": job.Progress, "seconds": job.Seconds,
+		"progress": job.Progress, "duration": job.Duration,
 	}
 	if job.Size != "" {
 		out["size"] = job.Size
@@ -228,7 +228,7 @@ func (r *Runner) renderFor(ctx context.Context, job *store.AsyncJob, client *jse
 	doc.Async.JobID = job.JobID
 	doc.Async.Status = protocol.JobStatus(job.Status)
 	doc.Async.Progress = ptrFloat(float64(job.Progress))
-	doc.Async.Seconds = ptrFloat(job.Seconds)
+	doc.Async.Duration = ptrFloat(job.Duration)
 	doc.Async.Size = job.Size
 	doc.Async.URLs = resultURLs(job.Result)
 	doc.Async.Error = jobError(job.Error)
@@ -256,7 +256,7 @@ func (r *Runner) renderFor(ctx context.Context, job *store.AsyncJob, client *jse
 func taskDoc(job *store.AsyncJob, kind string) *jsengine.TaskDoc {
 	t := &jsengine.TaskDoc{
 		ID: job.ID, Object: taskObject(kind), PublicName: job.PublicModel,
-		Status: job.Status, Progress: job.Progress, Seconds: job.Seconds,
+		Status: job.Status, Progress: job.Progress, Duration: job.Duration,
 		Size: job.Size, URLs: resultURLs(job.Result), Error: jobError(job.Error),
 	}
 	if !job.CreatedAt.IsZero() {
@@ -324,7 +324,7 @@ func (r *Runner) Content(ctx context.Context, job *store.AsyncJob, client *jseng
 	doc.Async.JobID = job.JobID
 	doc.Async.Status = protocol.JobStatus(job.Status)
 	doc.Async.URLs = resultURLs(job.Result)
-	doc.Async.Seconds = ptrFloat(job.Seconds)
+	doc.Async.Duration = ptrFloat(job.Duration)
 	doc.Async.Size = job.Size
 	doc.Task = taskDoc(job, r.jobKind(job))
 	if client != nil {

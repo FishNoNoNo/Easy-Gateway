@@ -47,7 +47,7 @@ const cnyQuoteVideoAdapter = `defineProvider({
   afterPoll(ctx) {
     const d = ctx.response.json || {}
     if (d.status === 'done') {
-      return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'], seconds: 5 }
+      return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'], duration: 5 }
     }
     return { status: 'in_progress', progress: d.progress }
   },

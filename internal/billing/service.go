@@ -102,22 +102,22 @@ func (s *Service) Resolve(ctx context.Context, in ResolveInput) (*Snapshot, erro
 		currency = "USD"
 	}
 
-	// fx_rates stores 1 base = Rate quote. To express a price written in
-	// `currency` as USD we need "currency per USD": for CNY that is the
-	// USD->CNY rate; for anything else it is the inverse of currency->USD.
-	var pfRate float64
-	if currency == "USD" {
-		pfRate = 1
-	} else {
-		curPerUSD, err := s.fxRate(ctx, "USD", currency)
-		if err != nil || curPerUSD <= 0 {
-			usdPerCur, err2 := s.fxRate(ctx, currency, "USD")
-			if err2 != nil || usdPerCur <= 0 {
-				return nil, fmt.Errorf("no fx rate for %s->USD", currency)
-			}
-			curPerUSD = 1 / usdPerCur
+	// fx_rates stores 1 base = Rate quote. "currency per USD" is what converts
+	// an amount written in `currency` into USD: for CNY that is the USD->CNY
+	// rate; for anything else it is the inverse of currency->USD.
+	//
+	// A missing rate is not fatal here. Pricing and ctx.pricing use the model's
+	// own currency, so a rate is only needed when settlement folds the amount
+	// into the USD ledger; failing this early used to zero out the charge
+	// silently. The conversion call reports the missing rate instead.
+	var pfRate float64 = 1
+	if currency != "USD" {
+		pfRate = 0
+		if curPerUSD, err := s.fxRate(ctx, "USD", currency); err == nil && curPerUSD > 0 {
+			pfRate = curPerUSD
+		} else if usdPerCur, err2 := s.fxRate(ctx, currency, "USD"); err2 == nil && usdPerCur > 0 {
+			pfRate = 1 / usdPerCur
 		}
-		pfRate = curPerUSD
 	}
 	display := in.Display
 	if display == "" {
@@ -456,8 +456,13 @@ func (s *Service) RunReplayer(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// ConvertPricing turns declared prices into micro-USD per unit using a
-// currency-per-USD rate. A rate of 1 means the price is already USD.
+// ConvertPricing turns declared prices into micro-units of the price's own
+// declared currency. A CNY price of 0.7 per second becomes 700000 (百万分之一元),
+// not micro-USD: the model's currency is the unit of the whole model, and
+// ctx.pricing / ctx.reserve / beforeSettle all speak it. Conversion to USD
+// happens once, at settlement (ComputeAsUSD).
+//
+// currencyPerUSD is now unused and kept only to avoid churn at call sites.
 func ConvertPricing(p *provider.Pricing, currencyPerUSD float64) *ResolvedPricing {
 	if p == nil {
 		return &ResolvedPricing{RefundOnFailure: true}
@@ -465,20 +470,19 @@ func ConvertPricing(p *provider.Pricing, currencyPerUSD float64) *ResolvedPricin
 	if currencyPerUSD <= 0 {
 		currencyPerUSD = 1
 	}
-	// perMTok prices are USD per million tokens, which numerically equals
-	// micro-USD per token. A CNY price is divided by CNY-per-USD first.
+	// perMTok prices are per million tokens, micro-per-token numerically equals
+	// per-million, so the value passes through untouched.
 	toMicro := func(v *float64) int64 {
 		if v == nil {
 			return 0
 		}
-		return RoundMicros(*v / currencyPerUSD)
+		return RoundMicros(*v)
 	}
 	toPerUnit := func(v *float64) int64 {
 		if v == nil {
 			return 0
 		}
-		// e.g. perSecond in CNY -> micro-USD per second.
-		return RoundMicros(*v / currencyPerUSD * 1e6)
+		return RoundMicros(*v * 1e6)
 	}
 	rp := &ResolvedPricing{
 		InputPerMTok:       toMicro(p.InputPerMTok),
@@ -497,34 +501,101 @@ func ConvertPricing(p *provider.Pricing, currencyPerUSD float64) *ResolvedPricin
 	if len(p.PerImage) > 0 {
 		rp.PerImage = make(map[string]int64, len(p.PerImage))
 		for k, v := range p.PerImage {
-			rp.PerImage[k] = RoundMicros(v / currencyPerUSD * 1e6)
+			rp.PerImage[k] = RoundMicros(v * 1e6)
 		}
 	}
 	if p.PerUnit != nil {
 		rp.PerUnit = &PerUnitPrice{
 			Name:       p.PerUnit.Name,
-			Price:      RoundMicros(p.PerUnit.Price / currencyPerUSD * 1e6),
+			Price:      RoundMicros(p.PerUnit.Price * 1e6),
 			UsageField: p.PerUnit.UsageField,
 		}
 	}
 	return rp
 }
 
-// QuoteMicroUSD converts a beforeSettle quote into micro-USD, returning the
-// rate it applied (1 for USD).
-func (s *Service) QuoteMicroUSD(ctx context.Context, currency string, micros int64) (int64, float64, error) {
-	if currency == "" || currency == "USD" || micros == 0 {
+// ComputeInCurrency applies a price table that is written in the model's own
+// currency. The result is in that currency's micro-units, which is what
+// ctx.reserve and beforeSettle quotes carry.
+func ComputeInCurrency(p *ResolvedPricing, u protocol.Usage) int64 {
+	total, _ := Compute(p, u)
+	return total
+}
+
+// PricingInUSD folds a model-currency price table into micro-USD per unit.
+// Converting unit by unit (not the total) keeps the charge consistent with the
+// per-unit prices ctx.pricing showed the adapter.
+func PricingInUSD(s *Snapshot) *ResolvedPricing {
+	if s == nil || s.Pricing == nil {
+		return nil
+	}
+	if s.Currency == "" || s.Currency == "USD" || s.PricingFXRate <= 0 {
+		return s.Pricing
+	}
+	r := s.PricingFXRate
+	fold := func(v int64) int64 { return RoundMicros(float64(v) / r) }
+	out := &ResolvedPricing{
+		InputPerMTok:       fold(s.Pricing.InputPerMTok),
+		OutputPerMTok:      fold(s.Pricing.OutputPerMTok),
+		CachedInputPerMTok: fold(s.Pricing.CachedInputPerMTok),
+		CacheWritePerMTok:  fold(s.Pricing.CacheWritePerMTok),
+		ReasoningPerMTok:   fold(s.Pricing.ReasoningPerMTok),
+		PerSecond:          fold(s.Pricing.PerSecond),
+		PerChar:            fold(s.Pricing.PerChar),
+		PerRequest:         fold(s.Pricing.PerRequest),
+		RefundOnFailure:    s.Pricing.RefundOnFailure,
+	}
+	if s.Pricing.PerImage != nil {
+		out.PerImage = make(map[string]int64, len(s.Pricing.PerImage))
+		for k, v := range s.Pricing.PerImage {
+			out.PerImage[k] = fold(v)
+		}
+	}
+	if s.Pricing.PerUnit != nil {
+		out.PerUnit = &PerUnitPrice{
+			Name:       s.Pricing.PerUnit.Name,
+			Price:      fold(s.Pricing.PerUnit.Price),
+			UsageField: s.Pricing.PerUnit.UsageField,
+		}
+	}
+	return out
+}
+
+// ToUSD converts an amount written in `currency` (micro-units of that
+// currency) into micro-USD. It is the single fold point: ctx.pricing, ctx.reserve
+// and beforeSettle quotes are all in the model's currency, so every one of them
+// lands here before touching the USD ledger.
+//
+// It returns the rate it applied (currency-per-USD, 1 for USD) so the caller
+// can record it on the request row as pricing_fx_rate.
+func (s *Service) ToUSD(ctx context.Context, currency string, micros int64, fallbackRate float64) (int64, float64, error) {
+	if micros == 0 {
+		return 0, 1, nil
+	}
+	if currency == "" || currency == "USD" {
 		return micros, 1, nil
 	}
-	curPerUSD, err := s.fxRate(ctx, "USD", currency)
-	if err != nil || curPerUSD <= 0 {
-		usdPerCur, err2 := s.fxRate(ctx, currency, "USD")
-		if err2 != nil || usdPerCur <= 0 {
-			return 0, 0, fmt.Errorf("no fx rate for %s->USD", currency)
+	// The snapshot already resolved the rate at pricing time; reuse it so the
+	// price a request was quoted at is the price it settles at.
+	curPerUSD := fallbackRate
+	if curPerUSD <= 0 {
+		var err error
+		curPerUSD, err = s.fxRate(ctx, "USD", currency)
+		if err != nil || curPerUSD <= 0 {
+			usdPerCur, err2 := s.fxRate(ctx, currency, "USD")
+			if err2 != nil || usdPerCur <= 0 {
+				return 0, 0, fmt.Errorf("no fx rate for %s->USD", currency)
+			}
+			curPerUSD = 1 / usdPerCur
 		}
-		curPerUSD = 1 / usdPerCur
 	}
 	return RoundMicros(float64(micros) / curPerUSD), curPerUSD, nil
+}
+
+// QuoteMicroUSD is ToUSD without a snapshot rate. Kept for callers that have
+// no price snapshot in hand.
+func (s *Service) QuoteMicroUSD(ctx context.Context, currency string, micros int64) (int64, float64, error) {
+	return s.ToUSD(ctx, currency, micros, 0)
 }
 
 // DisplayAmount converts micro-USD to a display-currency amount.

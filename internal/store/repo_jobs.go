@@ -37,7 +37,7 @@ func (s *Store) GetJob(ctx context.Context, id string) (*AsyncJob, error) {
 func (s *Store) UpdateJobProgress(ctx context.Context, j *AsyncJob) error {
 	res := s.DB.WithContext(ctx).Model(&AsyncJob{}).
 		Where("id = ? AND status IN ?", j.ID, []string{"queued", "in_progress"}).
-		Select("status", "progress", "seconds", "size", "result_json", "error_json",
+		Select("status", "progress", "duration", "size", "result_json", "error_json",
 			"next_poll_at", "attempt", "lease_owner", "lease_expires_at").
 		Updates(j)
 	if res.Error != nil {

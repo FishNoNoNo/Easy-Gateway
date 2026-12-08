@@ -35,12 +35,12 @@ func TestComputeClampsNegativeNormalInput(t *testing.T) {
 	}
 }
 
-func TestComputeImageAndSeconds(t *testing.T) {
+func TestComputeImageAndDuration(t *testing.T) {
 	p := &ResolvedPricing{
 		PerImage:  map[string]int64{"1024x1024": 40_000, "1024x1024/hd": 80_000},
 		PerSecond: 350_000,
 	}
-	u := protocol.Usage{Images: 2, ImageSize: "1024x1024/hd", Seconds: 5}
+	u := protocol.Usage{Images: 2, ImageSize: "1024x1024/hd", Duration: 5}
 	total, bd := Compute(p, u)
 	want := int64(2*80_000 + 5*350_000)
 	if total != want {
@@ -58,20 +58,38 @@ func TestImagePriceFallback(t *testing.T) {
 	}
 }
 
-func TestConvertPricingCNY(t *testing.T) {
-	// CNY price 2/MTok at 7 CNY per USD -> 2/7 micro-USD per token, rounded to 0.
+func TestConvertPricingKeepsDeclaredCurrency(t *testing.T) {
+	// ConvertPricing only rescales to micro-units. A CNY table stays in
+	// micro-CNY; the fold into USD happens at settlement (PricingInUSD).
 	p := &provider.Pricing{
 		Currency:     "CNY",
-		InputPerMTok: f(7), // 7 CNY -> 1 micro-USD/token
+		InputPerMTok: f(7), // 7 CNY / 1M tokens -> 7 micro-CNY/token
 		PerSecond:    f(0.7),
 	}
 	rp := ConvertPricing(p, 7)
-	if rp.InputPerMTok != 1 {
-		t.Fatalf("inputPerMTok %d want 1", rp.InputPerMTok)
+	if rp.InputPerMTok != 7 {
+		t.Fatalf("inputPerMTok %d want 7", rp.InputPerMTok)
 	}
-	// 0.7 CNY / 7 = 0.1 USD per second = 100000 micro-USD.
-	if rp.PerSecond != 100_000 {
-		t.Fatalf("perSecond %d want 100000", rp.PerSecond)
+	if rp.PerSecond != 700_000 {
+		t.Fatalf("perSecond %d want 700000", rp.PerSecond)
+	}
+}
+
+func TestPricingInUSDFoldsPerUnit(t *testing.T) {
+	// 0.7 CNY/s at 7 CNY/USD is 0.1 USD/s = 100000 micro-USD/s.
+	snap := &Snapshot{
+		Currency: "CNY", PricingFXRate: 7,
+		Pricing: &ResolvedPricing{
+			PerSecond: 700_000,
+			PerImage:  map[string]int64{"1k": 15_000},
+		},
+	}
+	usd := PricingInUSD(snap)
+	if usd.PerSecond != 100_000 {
+		t.Fatalf("perSecond %d want 100000", usd.PerSecond)
+	}
+	if usd.PerImage["1k"] != 2_143 {
+		t.Fatalf("perImage[1k] %d want 2143", usd.PerImage["1k"])
 	}
 }
 

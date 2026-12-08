@@ -254,7 +254,7 @@ type TaskDoc struct {
 	PublicName string      `json:"model"`
 	Status     string      `json:"status"`
 	Progress   int         `json:"progress"`
-	Seconds    float64     `json:"seconds"`
+	Duration    float64     `json:"duration"`
 	Size       string      `json:"size,omitempty"`
 	URLs       []string    `json:"result,omitempty"`
 	CreatedAt  int64       `json:"createdAt"`
@@ -326,7 +326,7 @@ type AsyncDoc struct {
 	Status         protocol.JobStatus `json:"status,omitempty"`
 	Progress       *float64           `json:"progress,omitempty"`
 	URLs           []string           `json:"urls,omitempty"`
-	Seconds        *float64           `json:"seconds,omitempty"`
+	Duration        *float64           `json:"duration,omitempty"`
 	Size           string             `json:"size,omitempty"`
 	Error          *AsyncError        `json:"error,omitempty"`
 	KeepPolling    bool               `json:"keepPolling,omitempty"`
@@ -398,6 +398,11 @@ type Snapshot struct {
 	RawBody    string            `json:"rawBody,omitempty"`
 	RawHeaders map[string]string `json:"rawHeaders,omitempty"`
 	Reserve    *ReserveDoc       `json:"reserve,omitempty"`
+	// Model and Provider are the readonly projections hooks read. They are
+	// persisted so a session rebuilt from this snapshot (poll, content,
+	// webhook, terminal pricing) still sees ctx.model.upstreamId and friends.
+	Model    *ModelDoc    `json:"model,omitempty"`
+	Provider *ProviderDoc `json:"provider,omitempty"`
 	// Client is the public request that created the task. It is persisted so
 	// poll, content and terminal rendering all know which client call they are
 	// answering.
@@ -421,6 +426,7 @@ func CaptureSnapshot(s *Session) (*Snapshot, error) {
 		Kind: doc.Kind, UserID: doc.UserID, Body: doc.Body, State: doc.State,
 		Async: doc.Async, Pricing: doc.Pricing, RawBody: doc.RawBody,
 		RawHeaders: doc.RawHeaders, Reserve: doc.Reserve, Client: doc.Client,
+		Model: &doc.Model, Provider: &doc.Provider,
 	}, nil
 }
 
@@ -447,6 +453,12 @@ func ApplySnapshot(doc *CtxDoc, s *Snapshot) {
 	doc.RawHeaders = s.RawHeaders
 	doc.Reserve = s.Reserve
 	doc.Client = s.Client
+	if s.Model != nil {
+		doc.Model = *s.Model
+	}
+	if s.Provider != nil {
+		doc.Provider = *s.Provider
+	}
 }
 
 // ReadCtx exports and decodes the live ctx.
@@ -548,8 +560,8 @@ func ApplyAsync(a *AsyncDoc, ret any) {
 	if v, ok := num(m["progress"]); ok {
 		a.Progress = &v
 	}
-	if v, ok := num(m["seconds"]); ok {
-		a.Seconds = &v
+	if v, ok := num(m["duration"]); ok {
+		a.Duration = &v
 	}
 	if v, ok := str(m, "size"); ok {
 		a.Size = v

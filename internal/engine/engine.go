@@ -286,26 +286,47 @@ type costState struct {
 	quoteFXRate float64
 }
 
-// holdReserve converts a ctx.reserve and charges its quota hold.
-func (e *Engine) holdReserve(ctx context.Context, req Request, costs *costState, r *jsengine.ReserveDoc) *protocol.GatewayError {
+// modelCurrency returns the currency the model's prices and amounts are
+// written in, plus the currency-per-USD rate resolved with them. An empty
+// currency means USD.
+func (e *Engine) modelCurrency(cand router.Candidate) (string, float64) {
+	if e.cfg.Billing == nil {
+		return "USD", 1
+	}
+	snap, err := e.cfg.Billing.Resolve(context.Background(), billing.ResolveInput{
+		ProviderID: cand.ProviderID, ModelID: cand.ModelID, SpecPricing: cand.Model.Pricing,
+	})
+	if err != nil || snap == nil {
+		return "USD", 1
+	}
+	rate := snap.PricingFXRate
+	if rate <= 0 {
+		rate = 1
+	}
+	return snap.Currency, rate
+}
+
+// holdReserve converts a ctx.reserve and charges its quota hold. A reservation
+// with no currency defaults to the model's declared currency: every amount an
+// adapter writes is in that currency unless it says otherwise.
+func (e *Engine) holdReserve(ctx context.Context, req Request, costs *costState, r *jsengine.ReserveDoc, modelCurrency string, fxRate float64) *protocol.GatewayError {
 	if r == nil || r.Micros <= 0 || e.cfg.Billing == nil || req.UserID == "" {
 		return nil
 	}
-	micros := r.Micros
-	rate := float64(1)
-	if r.Currency != "" && r.Currency != "USD" {
-		m, rt, err := e.cfg.Billing.QuoteMicroUSD(ctx, r.Currency, micros)
-		if err != nil {
-			return protocol.NewError(protocol.ClassAdapter, "reserve_currency", err.Error())
-		}
-		micros, rate = m, rt
+	currency := r.Currency
+	if currency == "" {
+		currency = modelCurrency
+	}
+	micros, rate, err := e.cfg.Billing.ToUSD(ctx, currency, r.Micros, fxRate)
+	if err != nil {
+		return protocol.NewError(protocol.ClassAdapter, "reserve_currency", err.Error())
 	}
 	if micros <= 0 {
 		return nil
 	}
-	ok, err := e.cfg.Billing.Reserve(ctx, req.UserID, req.GatewayKeyID, micros)
-	if err != nil {
-		return protocol.NewError(protocol.ClassGateway, "quota_error", err.Error())
+	ok, rerr := e.cfg.Billing.Reserve(ctx, req.UserID, req.GatewayKeyID, micros)
+	if rerr != nil {
+		return protocol.NewError(protocol.ClassGateway, "quota_error", rerr.Error())
 	}
 	if !ok {
 		return protocol.NewError(protocol.ClassRate, "quota_exceeded", "quota exceeded").WithStatus(402)
@@ -555,7 +576,10 @@ func (e *Engine) tryOnce(ctx context.Context, req Request, lp *provider.LoadedPr
 	// it. A held reservation survives the attempt in costs, so a retry on
 	// another key or target does not lose it.
 	before := costs.held
-	if rge := e.holdReserve(ctx, req, costs, reserve); rge != nil {
+	// The model's currency and rate scope an amount the adapter left bare: an
+	// adapter writing {micros: 1400000} for a CNY model means 1.4 CNY.
+	modelCurrency, modelRate := e.modelCurrency(cand)
+	if rge := e.holdReserve(ctx, req, costs, reserve, modelCurrency, modelRate); rge != nil {
 		if sess != nil {
 			sess.Release()
 		}
@@ -619,8 +643,10 @@ func (e *Engine) tryOnce(ctx context.Context, req Request, lp *provider.LoadedPr
 	rec.ProviderKeyID = km.ID
 	rec.RetryCount = attempt - 1
 	if body, err := req.Req.Body(); err == nil {
-		if n, ok := body["n"].(float64); ok && n > 0 {
+		if n, ok := asFloat(body["n"]); ok && n > 0 {
 			costs.usage.Images = int64(n)
+		} else if cand.Model.Kind == protocol.KindImage && costs.usage.Images == 0 {
+			costs.usage.Images = 1 // the default when the client omits n
 		}
 		if s, ok := body["size"].(string); ok {
 			costs.usage.ImageSize = s
@@ -788,6 +814,10 @@ func (e *Engine) pricingForDoc(cand router.Candidate) map[string]any {
 	}
 	p := snap.Pricing
 	m := map[string]any{}
+	// The model's declared currency is the unit of every number below and of
+	// everything the adapter writes to ctx.reserve / beforeSettle. Exposing it
+	// lets a hook echo amounts without repeating the currency.
+	m["currency"] = snap.Currency
 	if p.InputPerMTok != 0 {
 		m["inputPerMTok"] = p.InputPerMTok
 	}
@@ -886,6 +916,10 @@ func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spe
 	classified, usage, _ := endpoint.ParseResponse(ep.FormatOrDefault(), cand.Model, resp.StatusCode, resp.Header, body)
 	costs.usage.Add(usage)
 
+	// shaped marks an afterResponse body that replaces the upstream one. The
+	// body is swapped in place so every successful path below funnels through
+	// the single settle() call at the end, instead of each exit pricing itself.
+	shaped := false
 	if sess != nil {
 		rs := &jsengine.ResponseDoc{Status: resp.StatusCode, Headers: headerMap(resp.Header), JSON: classified}
 		if err := sess.SetCtxField("response", rs); err != nil {
@@ -929,7 +963,8 @@ func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spe
 			mergeUsage(&costs.usage, rb.Usage)
 		}
 		// Settlement hooks get the last word on price.
-		if q, rate, err := e.runSettleHooks(ctx, sess, &costs.usage); err == nil && q != nil {
+		modelCurrency, modelRate := e.modelCurrency(cand)
+		if q, rate, err := e.runSettleHooks(ctx, sess, &costs.usage, modelCurrency, modelRate); err == nil && q != nil {
 			costs.actual = q.Micros
 			costs.settleOverride = true
 			costs.quoteFXRate = rate
@@ -937,14 +972,21 @@ func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spe
 		sess.Release()
 		if clientBody != nil {
 			if b, err := json.Marshal(clientBody); err == nil {
-				return Result{Status: resp.StatusCode, Header: resultHeader(spec, resp), Body: b}, nil
+				body = b
+				shaped = true
 			}
 		}
 	}
 
-	// Per-request pricing is charged once, after a successful attempt.
+	// Per-request pricing is charged once, after a successful attempt. Every
+	// successful exit above falls through to here, so a new exit cannot forget
+	// to price the request.
 	costs.usage.PerRequest = 1
 	e.settle(ctx, cand, costs)
+
+	if shaped {
+		return Result{Status: resp.StatusCode, Header: resultHeader(spec, resp), Body: body}, nil
+	}
 
 	outBody := body
 	if ep.FormatOrDefault() == "anthropic" {
@@ -1057,13 +1099,22 @@ func (e *Engine) settle(ctx context.Context, cand router.Candidate, costs *costS
 	if costs.settleOverride {
 		return // the adapter priced this request explicitly
 	}
-	micros, _ := billing.Compute(snap.Pricing, costs.usage)
+	// The price table is in the model's currency; fold it into the USD ledger
+	// unit by unit, so the charge matches the per-unit prices ctx.pricing
+	// showed the adapter (converting the total afterwards would drift).
+	micros, _ := billing.Compute(billing.PricingInUSD(snap), costs.usage)
 	costs.actual = micros
+	if snap.Currency != "" && snap.Currency != "USD" && snap.PricingFXRate > 0 {
+		costs.quoteFXRate = snap.PricingFXRate
+	}
 }
 
 // runSettleHooks runs the settlement hooks and returns the adapter quote in
 // micro-USD, with the currency-per-USD rate it was written in (1 for USD).
-func (e *Engine) runSettleHooks(ctx context.Context, sess *jsengine.Session, usage *protocol.Usage) (*jsengine.SettleQuote, float64, error) {
+//
+// A quote without a currency is in the model's currency, the same unit
+// ctx.pricing and ctx.reserve use.
+func (e *Engine) runSettleHooks(ctx context.Context, sess *jsengine.Session, usage *protocol.Usage, modelCurrency string, fxRate float64) (*jsengine.SettleQuote, float64, error) {
 	// afterUsage may return the usage object instead of writing ctx.usage.
 	if ret, ge := jsengine.CallHook(sess, "", "afterUsage"); ge != nil {
 		return nil, 0, ge
@@ -1090,7 +1141,7 @@ func (e *Engine) runSettleHooks(ctx context.Context, sess *jsengine.Session, usa
 	if quote == nil {
 		return nil, 0, nil
 	}
-	rate, err := e.convertQuote(ctx, quote)
+	rate, err := e.convertQuote(ctx, quote, modelCurrency, fxRate)
 	if err != nil {
 		// Fall back to the declared price when no rate exists.
 		e.cfg.Log.Warn("adapter beforeSettle quote", "err", err, "currency", quote.Currency)
@@ -1099,20 +1150,32 @@ func (e *Engine) runSettleHooks(ctx context.Context, sess *jsengine.Session, usa
 	return quote, rate, nil
 }
 
-// convertQuote converts a declared-currency quote to micro-USD and reports the
-// rate used. USD quotes pass through.
-func (e *Engine) convertQuote(ctx context.Context, q *jsengine.SettleQuote) (float64, error) {
-	if q.Currency == "" || q.Currency == "USD" {
+// convertQuote converts a model-currency quote to micro-USD and reports the
+// rate used. An empty currency inherits the model's.
+func (e *Engine) convertQuote(ctx context.Context, q *jsengine.SettleQuote, modelCurrency string, fxRate float64) (float64, error) {
+	currency := q.Currency
+	if currency == "" {
+		currency = modelCurrency
+	}
+	if currency == "" || currency == "USD" {
 		return 1, nil
 	}
 	if e.cfg.Billing == nil {
-		return 0, fmt.Errorf("cannot convert %s quote without billing", q.Currency)
+		return 0, fmt.Errorf("cannot convert %s quote without billing", currency)
 	}
-	micros, rate, err := e.cfg.Billing.QuoteMicroUSD(ctx, q.Currency, q.Micros)
+	// The snapshot's rate describes the model's currency. A quote in another
+	// currency must look up its own rate, or a USD model would pass 1 through
+	// and treat CNY as USD.
+	rate := 0.0
+	if currency == modelCurrency {
+		rate = fxRate
+	}
+	micros, rate, err := e.cfg.Billing.ToUSD(ctx, currency, q.Micros, rate)
 	if err != nil {
 		return 0, err
 	}
 	q.Micros = micros
+	q.Currency = currency
 	return rate, nil
 }
 
@@ -1122,7 +1185,7 @@ func (e *Engine) finalize(ctx context.Context, req Request, rec *store.Request, 
 	rec.CachedTokens = costs.usage.Cached
 	rec.CacheWriteTokens = costs.usage.CacheWrite
 	rec.Images = costs.usage.Images
-	rec.Seconds = costs.usage.Seconds
+	rec.Duration = costs.usage.Duration
 	rec.Chars = costs.usage.Chars
 	if costs.usage.Units != nil {
 		rec.Units, _ = json.Marshal(costs.usage.Units)
@@ -1372,8 +1435,8 @@ func mergeUsage(dst *protocol.Usage, m map[string]any) {
 	if v := get("chars"); v != 0 {
 		dst.Chars = v
 	}
-	if v, ok := m["seconds"].(float64); ok {
-		dst.Seconds = v
+	if v, ok := m["duration"].(float64); ok {
+		dst.Duration = v
 	}
 }
 
@@ -1424,3 +1487,18 @@ var (
 	_ = errors.New
 	_ = sync.Once{}
 )
+
+func asFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	}
+	return 0, false
+}

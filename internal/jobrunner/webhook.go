@@ -69,7 +69,7 @@ func (r *Runner) Webhook(ctx context.Context, job *store.AsyncJob, cb WebhookCal
 	doc.Async.JobID = job.JobID
 	doc.Async.Status = protocol.JobStatus(job.Status)
 	doc.Async.Progress = ptrFloat(float64(job.Progress))
-	doc.Async.Seconds = ptrFloat(job.Seconds)
+	doc.Async.Duration = ptrFloat(job.Duration)
 	doc.Async.Size = job.Size
 	doc.Async.URLs = resultURLs(job.Result)
 	doc.Async.Error = jobError(job.Error)

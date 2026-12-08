@@ -355,7 +355,7 @@ func (s *Store) UpdateRequest(ctx context.Context, r *Request) error {
 		Select("trace_id", "instance_id", "user_id", "gateway_key_id", "public_model",
 			"kind", "provider_id", "model_id", "provider_key_id", "status", "http_status",
 			"stream", "retry_count", "latency_ms", "ttfb_ms", "input_tokens",
-			"output_tokens", "cached_tokens", "cache_write_tokens", "images", "seconds",
+			"output_tokens", "cached_tokens", "cache_write_tokens", "images", "duration",
 			"chars", "units_json", "usage_estimated", "cost_micros", "currency", "fx_rate",
 			"pricing_fx_rate", "billing_state", "error_scope", "error_code", "error_msg",
 			"price_snapshot", "finished_at").

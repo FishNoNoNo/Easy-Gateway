@@ -155,11 +155,12 @@ func (s *Store) UpdateUser(ctx context.Context, u *User) error {
 }
 
 // ChargeUser atomically adds delta to used_micros if the quota allows it.
-// A negative delta (refund) is always applied.
+// A negative delta (refund) is always applied. quota_micros = 0 means
+// unlimited, matching ChargeGatewayKey and the admin UI.
 func (s *Store) ChargeUser(ctx context.Context, id string, delta int64) (bool, error) {
 	q := s.DB.WithContext(ctx).Model(&User{}).Where("id = ?", id)
 	if delta > 0 {
-		q = q.Where("used_micros + ? <= quota_micros", delta)
+		q = q.Where("quota_micros = 0 OR used_micros + ? <= quota_micros", delta)
 	}
 	res := q.UpdateColumn("used_micros", gorm.Expr("used_micros + ?", delta))
 	if res.Error != nil {

@@ -167,7 +167,7 @@ func (r *Runner) pollOne(parent context.Context, job *store.AsyncJob) {
 	if res.Progress != nil {
 		job.Progress = int(*res.Progress)
 	}
-	job.Seconds = derefFloat(res.Seconds, job.Seconds)
+	job.Duration = derefFloat(res.Duration, job.Duration)
 	if res.Size != "" {
 		job.Size = res.Size
 	}
@@ -202,7 +202,7 @@ func (r *Runner) applyTerminalOn(ctx context.Context, job *store.AsyncJob, spec 
 	if res.Progress != nil {
 		job.Progress = int(*res.Progress)
 	}
-	job.Seconds = derefFloat(res.Seconds, job.Seconds)
+	job.Duration = derefFloat(res.Duration, job.Duration)
 	if res.Size != "" {
 		job.Size = res.Size
 	}
@@ -274,7 +274,7 @@ func (r *Runner) doPoll(ctx context.Context, lp *provider.LoadedProvider, spec *
 		doc.Async.Status = protocol.JobStatus(job.Status)
 		doc.Async.Attempt = job.Attempt + 1
 		doc.Async.Progress = ptrFloat(float64(job.Progress))
-		doc.Async.Seconds = ptrFloat(job.Seconds)
+		doc.Async.Duration = ptrFloat(job.Duration)
 		doc.Async.Size = job.Size
 		doc.Async.URLs = resultURLs(job.Result)
 		doc.Async.Error = jobError(job.Error)
@@ -377,9 +377,9 @@ func parseAsyncJobSpec(model provider.ModelSpec, parsed any) *jsengine.AsyncDoc 
 			doc.Progress = &f
 		}
 	}
-	if v, ok := lookup(parsed, aj.Poll.SecondsPath); ok {
+	if v, ok := lookup(parsed, aj.Poll.DurationPath); ok {
 		if f, ok2 := toFloat(v); ok2 {
-			doc.Seconds = &f
+			doc.Duration = &f
 		}
 	}
 	if v, ok := lookup(parsed, aj.Poll.ResultPath); ok {
@@ -418,24 +418,46 @@ func (r *Runner) settleTerminalOn(ctx context.Context, job *store.AsyncJob, spec
 	}
 	// Price: the adapter's beforeSettle wins; otherwise perSecond/perImage from
 	// the declaration; otherwise the reserved amount.
+	//
+	// A price table and a quote both speak the model's currency; actual is kept
+	// as model-currency micros until the single fold into USD below, so the
+	// refund-on-failure branches compare like with like.
 	pricing := model.Pricing
 	actual := job.ReservedMicros
+	modelCurrency := "USD"
+	if job_snap, err := r.cfg.Billing.Resolve(ctx, billing.ResolveInput{
+		ProviderID: job.ProviderID, ModelID: job.ModelID, SpecPricing: pricing,
+	}); err == nil && job_snap != nil {
+		modelCurrency = job_snap.Currency
+	}
 	quote, quoteFXRate := r.runSettleHooksOn(ctx, job, model, sess)
+	// quote.Micros is already folded to USD by runSettleHooksOn.
+	var quoteIsUSD bool
 	if quote != nil {
 		actual = quote.Micros
+		quoteIsUSD = true
 	} else if r.cfg.Billing != nil && pricing != nil {
 		snap, err := r.cfg.Billing.Resolve(ctx, billing.ResolveInput{
 			ProviderID: job.ProviderID, ModelID: job.ModelID, SpecPricing: pricing,
 		})
 		if err == nil && snap != nil && snap.Pricing != nil {
-			u := protocol.Usage{Seconds: job.Seconds, Images: imageCount(job)}
+			u := protocol.Usage{Duration: job.Duration, Images: imageCount(job)}
 			if job.Size != "" {
 				u.ImageSize = job.Size
 			}
-			actual, _ = billing.Compute(snap.Pricing, u)
+			// Fold the unit prices into USD first; the reserved fallback is
+			// already USD.
+			actual, _ = billing.Compute(billing.PricingInUSD(snap), u)
 			if actual == 0 {
 				actual = job.ReservedMicros
+				quoteIsUSD = true
 			}
+		}
+	}
+	if actual > 0 && !quoteIsUSD && r.cfg.Billing != nil {
+		micros, _, err := r.cfg.Billing.ToUSD(ctx, modelCurrency, actual, 0)
+		if err == nil {
+			actual = micros
 		}
 	}
 	refund := true
@@ -518,7 +540,7 @@ func (r *Runner) runSettleHooksOn(ctx context.Context, job *store.AsyncJob, mode
 		doc.Async.JobID = job.JobID
 		doc.Async.Status = protocol.JobStatus(job.Status)
 		doc.Async.Progress = ptrFloat(float64(job.Progress))
-		doc.Async.Seconds = ptrFloat(job.Seconds)
+		doc.Async.Duration = ptrFloat(job.Duration)
 		doc.Async.Size = job.Size
 		doc.Async.URLs = resultURLs(job.Result)
 		doc.Async.Error = jobError(job.Error)
@@ -542,7 +564,17 @@ func (r *Runner) runSettleHooksOn(ctx context.Context, job *store.AsyncJob, mode
 	if q == nil {
 		return nil, 0
 	}
-	rate, err := r.convertQuote(ctx, q)
+	// A quote without a currency is in the model's currency, like ctx.pricing.
+	modelCurrency, modelRate := "USD", float64(1)
+	if snap, err := r.cfg.Billing.Resolve(ctx, billing.ResolveInput{
+		ProviderID: job.ProviderID, ModelID: job.ModelID, SpecPricing: model.Pricing,
+	}); err == nil && snap != nil {
+		modelCurrency = snap.Currency
+		if snap.PricingFXRate > 0 {
+			modelRate = snap.PricingFXRate
+		}
+	}
+	rate, err := r.convertQuote(ctx, q, modelCurrency, modelRate)
 	if err != nil {
 		r.cfg.Log.Warn("adapter beforeSettle quote", "job", job.ID, "err", err, "currency", q.Currency)
 		return nil, 0
@@ -550,20 +582,30 @@ func (r *Runner) runSettleHooksOn(ctx context.Context, job *store.AsyncJob, mode
 	return q, rate
 }
 
-// convertQuote folds a declared-currency quote into micro-USD, returning the
-// rate used. A USD quote passes through.
-func (r *Runner) convertQuote(ctx context.Context, q *jsengine.SettleQuote) (float64, error) {
-	if q.Currency == "" || q.Currency == "USD" {
+// convertQuote folds a model-currency quote into micro-USD, returning the rate
+// used. An empty currency inherits the model's.
+func (r *Runner) convertQuote(ctx context.Context, q *jsengine.SettleQuote, modelCurrency string, fxRate float64) (float64, error) {
+	currency := q.Currency
+	if currency == "" {
+		currency = modelCurrency
+	}
+	if currency == "" || currency == "USD" {
 		return 1, nil
 	}
 	if r.cfg.Billing == nil {
-		return 0, fmt.Errorf("cannot convert %s quote without billing", q.Currency)
+		return 0, fmt.Errorf("cannot convert %s quote without billing", currency)
 	}
-	micros, rate, err := r.cfg.Billing.QuoteMicroUSD(ctx, q.Currency, q.Micros)
+	// Only the model's own currency matches the snapshot's rate.
+	rate := 0.0
+	if currency == modelCurrency {
+		rate = fxRate
+	}
+	micros, rate, err := r.cfg.Billing.ToUSD(ctx, currency, q.Micros, rate)
 	if err != nil {
 		return 0, err
 	}
 	q.Micros = micros
+	q.Currency = currency
 	return rate, nil
 }
 
@@ -604,7 +646,7 @@ func (r *Runner) finishRequest(ctx context.Context, job *store.AsyncJob, actual 
 		rec.PricingFXRate = &quoteFXRate
 	}
 	rec.FinishedAt = &now
-	rec.Seconds = job.Seconds
+	rec.Duration = job.Duration
 	rec.Images = imageCount(job)
 	if job.Status == string(protocol.JobFailed) {
 		rec.Status = "error"
@@ -758,8 +800,8 @@ func toFloat(v any) (float64, bool) {
 
 // mergeUsage folds adapter-reported usage into u.
 func mergeUsage(u *protocol.Usage, m map[string]any) {
-	if v, ok := toFloat(m["seconds"]); ok {
-		u.Seconds = v
+	if v, ok := toFloat(m["duration"]); ok {
+		u.Duration = v
 	}
 	if v, ok := toFloat(m["images"]); ok {
 		u.Images = int64(v)

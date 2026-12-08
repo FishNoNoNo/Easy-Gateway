@@ -83,6 +83,9 @@ func (r *Runner) Create(ctx context.Context, in CreateInput) (*store.AsyncJob, *
 	}
 
 	var reserved int64
+	// reserveCurrency is what the adapter wrote in ctx.reserve.currency; empty
+	// means "the model's currency".
+	var reserveCurrency string
 	var snapshot *jsengine.Snapshot
 	callback := r.callbackURL(jobID)
 	var sess *jsengine.Session
@@ -150,33 +153,55 @@ func (r *Runner) Create(ctx context.Context, in CreateInput) (*store.AsyncJob, *
 		}
 		if rb.Reserve != nil {
 			reserved = rb.Reserve.Micros
-			if rb.Reserve.Currency != "" && rb.Reserve.Currency != "USD" {
-				if r.cfg.Billing == nil {
-					return nil, protocol.NewError(protocol.ClassAdapter, "reserve_currency",
-						"cannot convert a "+rb.Reserve.Currency+" reservation without billing")
-				}
-				micros, _, err := r.cfg.Billing.QuoteMicroUSD(ctx, rb.Reserve.Currency, reserved)
-				if err != nil {
-					return nil, protocol.NewError(protocol.ClassAdapter, "reserve_currency", err.Error())
-				}
-				reserved = micros
-			}
+			reserveCurrency = rb.Reserve.Currency
 		}
 	}
-	if reserved == 0 && r.cfg.Billing != nil {
-		// Declarative estimate: perRequest, or perSecond × requested seconds.
-		snap, err := r.cfg.Billing.Resolve(ctx, billing.ResolveInput{
+	// Resolve the price snapshot once: it names the model's currency, which is
+	// the unit of any bare reserve the adapter wrote and of the declarative
+	// estimate below.
+	var snap *billing.Snapshot
+	if r.cfg.Billing != nil {
+		if s, err := r.cfg.Billing.Resolve(ctx, billing.ResolveInput{
 			ProviderID: in.Cand.Host, ModelID: in.Cand.Model, SpecPricing: model.Pricing,
-		})
-		if err == nil && snap != nil && snap.Pricing != nil {
-			body := bodyOf(in.Req.RawBody)
-			seconds := 0.0
-			if m, ok := body.(map[string]any); ok {
-				if v, ok := toFloat(m["seconds"]); ok {
-					seconds = v
-				}
+		}); err == nil {
+			snap = s
+		}
+	}
+	modelCurrency, modelRate := "USD", float64(1)
+	if snap != nil {
+		modelCurrency = snap.Currency
+		if snap.PricingFXRate > 0 {
+			modelRate = snap.PricingFXRate
+		}
+	}
+	if reserved > 0 && r.cfg.Billing != nil {
+		// A reserve without a currency is in the model's currency.
+		currency := modelCurrency
+		if reserveCurrency != "" {
+			currency = reserveCurrency
+		}
+		micros, _, err := r.cfg.Billing.ToUSD(ctx, currency, reserved, modelRate)
+		if err != nil {
+			return nil, protocol.NewError(protocol.ClassAdapter, "reserve_currency", err.Error())
+		}
+		reserved = micros
+	}
+	if reserved == 0 && r.cfg.Billing != nil && snap != nil && snap.Pricing != nil {
+		// Declarative estimate: perRequest, or perSecond × requested duration.
+		body := bodyOf(in.Req.RawBody)
+		duration := 0.0
+		if m, ok := body.(map[string]any); ok {
+			if v, ok := toFloat(m["duration"]); ok {
+				duration = v
 			}
-			reserved, _ = billing.Compute(snap.Pricing, protocol.Usage{Seconds: seconds, Images: 1, ImageSize: ""})
+		}
+		estimated, _ := billing.Compute(snap.Pricing, protocol.Usage{Duration: duration, Images: 1, ImageSize: ""})
+		if estimated > 0 {
+			micros, _, err := r.cfg.Billing.ToUSD(ctx, modelCurrency, estimated, modelRate)
+			if err != nil {
+				return nil, protocol.NewError(protocol.ClassAdapter, "reserve_currency", err.Error())
+			}
+			reserved = micros
 		}
 	}
 
@@ -322,7 +347,7 @@ func (r *Runner) pricingDoc(ctx context.Context, model provider.ModelSpec) map[s
 		return nil
 	}
 	p := snap.Pricing
-	m := map[string]any{}
+	m := map[string]any{"currency": snap.Currency}
 	if p.PerSecond != 0 {
 		m["perSecond"] = p.PerSecond
 	}
