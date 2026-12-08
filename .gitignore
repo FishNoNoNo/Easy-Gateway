@@ -16,6 +16,9 @@
 # frontend
 /web/node_modules/
 /web/dist/
+# admin frontend build output is embedded at compile time, not committed
+/internal/ui/dist/*
+!/internal/ui/dist/.gitkeep
 
 # editors / OS
 .DS_Store

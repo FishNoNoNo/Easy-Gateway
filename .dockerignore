@@ -1,0 +1,20 @@
+# Keep the build context small and prevent host artifacts from leaking into the
+# image. The UI is built in the web stage, so a local dist is never needed.
+.git
+.env
+.env.local
+
+/web/node_modules
+/web/dist
+/internal/ui/dist
+
+/data
+/billing.wal
+/pgdata
+/egw
+/egw.exe
+
+*.test
+*.out
+.DS_Store
+Thumbs.db

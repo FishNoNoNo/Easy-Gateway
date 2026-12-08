@@ -2,12 +2,26 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { fileURLToPath, URL } from 'node:url'
+import { writeFileSync } from 'node:fs'
 
-// Output is embedded into the Go binary via internal/adminui.
-// base '/' because the SPA is mounted at the root path; its API is /api.
+// Output is embedded into the Go binary via internal/ui. The build output is
+// not committed: dist must still exist for `go:embed all:dist` to compile on a
+// fresh clone, so a tracked .gitkeep is the only file in it. emptyOutDir wipes
+// that file on every build, so it is written back at the end.
+const distDir = fileURLToPath(new URL('../internal/ui/dist', import.meta.url))
+
+function keepDistPlaceholder() {
+  return {
+    name: 'keep-dist-placeholder',
+    closeBundle() {
+      writeFileSync(`${distDir}/.gitkeep`, '')
+    },
+  }
+}
+
 export default defineConfig({
   base: '/',
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), keepDistPlaceholder()],
   resolve: {
     alias: {
       // Single canonical path for '@/': without this, '@/hooks/auth' and
@@ -16,7 +30,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: '../internal/adminui/dist',
+    outDir: '../internal/ui/dist',
     emptyOutDir: true,
     chunkSizeWarningLimit: 1200,
     rollupOptions: {

@@ -12,7 +12,8 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-COPY --from=web /src/internal/adminui/dist ./internal/adminui/dist
+# The frontend build output is not committed; embed the freshly built one.
+COPY --from=web /src/internal/ui/dist ./internal/ui/dist
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/egw ./cmd/egw
 
 FROM alpine:3.20
