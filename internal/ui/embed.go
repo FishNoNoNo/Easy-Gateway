@@ -1,7 +1,8 @@
-// Package adminui embeds the built Vue frontend. When the build output is
-// missing (fresh clone), it serves a minimal inline page so the server still
-// works.
-package adminui
+// Package ui embeds the built admin frontend (web/). The build output is not
+// committed; dist/.gitkeep only keeps the directory present so go:embed
+// compiles on a fresh clone. When the build output is missing, a minimal inline
+// page is served so the server still works.
+package ui
 
 import (
 	"embed"
@@ -19,6 +20,10 @@ func Handler() http.Handler {
 	if err != nil {
 		return http.HandlerFunc(fallback)
 	}
+	if _, err := fs.Stat(sub, "index.html"); err != nil {
+		// Frontend not built: every path gets the build hint page.
+		return http.HandlerFunc(fallback)
+	}
 	fileServer := http.FileServer(http.FS(sub))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/"), "/")
@@ -30,10 +35,6 @@ func Handler() http.Handler {
 			// not a client-side route.
 			if strings.Contains(p[strings.LastIndex(p, "/")+1:], ".") {
 				http.NotFound(w, r)
-				return
-			}
-			if _, err := fs.Stat(sub, "index.html"); err != nil {
-				fallback(w, r)
 				return
 			}
 			// SPA route: serve index.html.

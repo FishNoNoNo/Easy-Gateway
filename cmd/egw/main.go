@@ -18,7 +18,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/adminui"
 	"github.com/easy-gateway/easy-gateway/internal/api/admin"
 	"github.com/easy-gateway/easy-gateway/internal/api/ingress"
 	"github.com/easy-gateway/easy-gateway/internal/auth"
@@ -34,6 +33,7 @@ import (
 	"github.com/easy-gateway/easy-gateway/internal/router"
 	"github.com/easy-gateway/easy-gateway/internal/secure"
 	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/easy-gateway/easy-gateway/internal/ui"
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -227,10 +227,10 @@ func run(resetAdmin bool) error {
 	// The SPA owns the root path; its API lives under /api. gin cannot register
 	// a catch-all alongside the concrete /api and /v1 prefixes, so the UI gets a
 	// fixed set of routes plus a no-route fallback for client-side routing.
-	ui := gin.WrapH(adminui.Handler())
-	r.GET("/", ui)
-	r.GET("/favicon.svg", ui)
-	r.GET("/assets/*filepath", ui)
+	uiHandler := gin.WrapH(ui.Handler())
+	r.GET("/", uiHandler)
+	r.GET("/favicon.svg", uiHandler)
+	r.GET("/assets/*filepath", uiHandler)
 	r.NoRoute(func(c *gin.Context) {
 		// Only page navigations fall through to the SPA; unknown API paths must
 		// stay machine-readable JSON instead of returning index.html.
@@ -238,7 +238,7 @@ func run(resetAdmin bool) error {
 			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 			return
 		}
-		ui(c)
+		uiHandler(c)
 	})
 
 	srv := &http.Server{

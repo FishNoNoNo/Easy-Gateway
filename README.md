@@ -264,7 +264,7 @@ POST /v1/raw/{provider}/{path...}
 ## 构建与测试
 
 ```bash
-# 前端（产物写入 internal/adminui/dist，随 go:embed 打包进二进制）
+# 前端（产物写入 internal/ui/dist，随 go:embed 打包进二进制；产物不入库）
 cd web && pnpm install && pnpm build && cd ..
 
 # 后端
@@ -301,7 +301,7 @@ make test-postgres EG_TEST_DRIVER=postgres EG_TEST_DSN='postgres://...'
 │   ├── api/
 │   │   ├── ingress/         # 客户端 API（/v1/*）
 │   │   └── admin/           # 管理端 API（/api/*）
-│   ├── adminui/             # 内嵌前端产物与回退页
+│   ├── ui/                  # 内嵌前端产物与回退页（dist 不入库）
 │   ├── auth/                # 会话与 API 密钥鉴权
 │   ├── billing/             # 计价、预扣、结算
 │   ├── config/              # 环境变量与 dotenv 装载
