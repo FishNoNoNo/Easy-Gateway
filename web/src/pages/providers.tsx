@@ -21,7 +21,7 @@ import { AppDialog } from '@/components/app-dialog'
 import { api } from '@/lib/endpoints'
 import { ApiError } from '@/lib/api'
 import { formatNumber } from '@/lib/format'
-import type { ModelView, Plugin, Provider, ProviderKey } from '@/types/api'
+import type { ModelView, Plugin, PluginModel, Provider, ProviderKey } from '@/types/api'
 
 export function ProvidersPage() {
   const qc = useQueryClient()
@@ -29,7 +29,6 @@ export function ProvidersPage() {
   const [errorFor, setErrorFor] = React.useState<Provider | null>(null)
 
   const providers = useQuery({ queryKey: ['providers'], queryFn: api.providers })
-  const models = useQuery({ queryKey: ['models'], queryFn: () => api.models() })
   const plugins = useQuery({ queryKey: ['plugins'], queryFn: api.plugins })
   const [creating, setCreating] = React.useState(false)
 
@@ -39,6 +38,10 @@ export function ProvidersPage() {
       toast.success('已重新加载')
       qc.invalidateQueries({ queryKey: ['providers'] })
       qc.invalidateQueries({ queryKey: ['models'] })
+      qc.invalidateQueries({ queryKey: ['provider-models'] })
+      qc.invalidateQueries({ queryKey: ['plugins'] })
+      // The catalogue is read from the adapter, so a reload changes it.
+      qc.invalidateQueries({ queryKey: ['plugin-models'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : '重载失败'),
@@ -64,19 +67,10 @@ export function ProvidersPage() {
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ['providers'] })
       qc.invalidateQueries({ queryKey: ['models'] })
+      qc.invalidateQueries({ queryKey: ['provider-models'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
   })
-
-  const modelsByProvider = React.useMemo(() => {
-    const m = new Map<string, ModelView[]>()
-    for (const v of models.data ?? []) {
-      const list = m.get(v.provider_id) ?? []
-      list.push(v)
-      m.set(v.provider_id, list)
-    }
-    return m
-  }, [models.data])
 
   const columns: Column<Provider>[] = [
     {
@@ -181,7 +175,7 @@ export function ProvidersPage() {
 
       <Sheet open={open !== null} onOpenChange={(o) => !o && setOpenID(null)}>
         <SheetContent className="w-full overflow-y-auto px-6 pb-6 sm:max-w-2xl">
-          {open && <ProviderDrawer provider={open} models={modelsByProvider.get(open.id) ?? []} />}
+          {open && <ProviderDrawer provider={open} />}
         </SheetContent>
       </Sheet>
 
@@ -193,6 +187,7 @@ export function ProvidersPage() {
             setCreating(false)
             qc.invalidateQueries({ queryKey: ['providers'] })
             qc.invalidateQueries({ queryKey: ['models'] })
+            qc.invalidateQueries({ queryKey: ['provider-models'] })
             qc.invalidateQueries({ queryKey: ['plugins'] })
             qc.invalidateQueries({ queryKey: ['playground-models'] })
           }}
@@ -213,8 +208,23 @@ export function ProvidersPage() {
   )
 }
 
-function ProviderDrawer({ provider, models }: { provider: Provider; models: ModelView[] }) {
+function ProviderDrawer({ provider }: { provider: Provider }) {
   const qc = useQueryClient()
+  // This provider's added models, fetched by the resource alone instead of
+  // pulling every model and filtering in the browser.
+  const modelsQuery = useQuery({
+    queryKey: ['provider-models', provider.id],
+    queryFn: () => api.providerModels(provider.id),
+  })
+  const models = modelsQuery.data ?? []
+  // The plugin's model catalogue, straight from the loaded adapter. It is
+  // always current, even when the adapter file was just replaced.
+  const catalogue = useQuery({
+    queryKey: ['plugin-models', provider.plugin_id],
+    queryFn: () => api.pluginModels(provider.plugin_id),
+    enabled: provider.in_memory,
+    retry: false,
+  })
   const keys = useQuery({
     queryKey: ['provider-keys', provider.id],
     queryFn: () => api.providerKeys(provider.id),
@@ -250,6 +260,7 @@ function ProviderDrawer({ provider, models }: { provider: Provider; models: Mode
       toast.success('已删除')
       qc.invalidateQueries({ queryKey: ['providers'] })
       qc.invalidateQueries({ queryKey: ['models'] })
+      qc.invalidateQueries({ queryKey: ['provider-models'] })
       qc.invalidateQueries({ queryKey: ['plugins'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
@@ -262,6 +273,7 @@ function ProviderDrawer({ provider, models }: { provider: Provider; models: Mode
       toast.success('已保存')
       qc.invalidateQueries({ queryKey: ['providers'] })
       qc.invalidateQueries({ queryKey: ['models'] })
+      qc.invalidateQueries({ queryKey: ['provider-models'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : '保存失败'),
@@ -352,8 +364,14 @@ function ProviderDrawer({ provider, models }: { provider: Provider; models: Mode
       </section>
 
       <section className="mt-8">
-        <h4 className="mb-3 text-sm font-medium">声明的模型</h4>
-        <ModelList models={models} />
+        <h4 className="mb-3 text-sm font-medium">模型</h4>
+        <ModelList
+          provider={provider}
+          models={models}
+          catalogue={catalogue.data}
+          catalogueLoading={catalogue.isLoading}
+          catalogueError={catalogue.error}
+        />
       </section>
 
       <section className="mt-8 border-t pt-4 pb-8">
@@ -509,11 +527,26 @@ function KeyList({
   )
 }
 
-function ModelList({ models }: { models: ModelView[] }) {
+// ModelList shows a provider's added models (the models table) next to the
+// plugin's current catalogue. A model row exists only because the operator
+// added it, so the plugin being updated never silently changes what this
+// provider offers.
+function ModelList({
+  provider, models, catalogue, catalogueLoading, catalogueError,
+}: {
+  provider: Provider
+  models: ModelView[]
+  catalogue?: PluginModel[]
+  catalogueLoading: boolean
+  catalogueError: unknown
+}) {
   const qc = useQueryClient()
   // Alias drafts, keyed by row. Nothing is written until the user presses
   // save, so a half-typed alias never reaches the server.
   const [drafts, setDrafts] = React.useState<Record<string, string>>({})
+  const [adding, setAdding] = React.useState(false)
+  // The in-progress model row, chosen from the plugin catalogue.
+  const [draftID, setDraftID] = React.useState('')
 
   const rowKey = (m: ModelView) => m.provider_id + '/' + m.id
   const aliasOf = (m: ModelView) => drafts[rowKey(m)] ?? m.alias
@@ -521,15 +554,63 @@ function ModelList({ models }: { models: ModelView[] }) {
     .map((m) => ({ m, alias: aliasOf(m).trim() }))
     .filter(({ m, alias }) => alias !== m.alias)
 
+  const catalogueIDs = React.useMemo(
+    () => new Set((catalogue ?? []).map((c) => c.id)),
+    [catalogue],
+  )
+  const addedIDs = React.useMemo(() => new Set(models.map((m) => m.id)), [models])
+  const available = React.useMemo(
+    () => (catalogue ?? []).filter((m) => !addedIDs.has(m.id)),
+    [catalogue, addedIDs],
+  )
+  // Anything in the table the plugin no longer declares is stale: routing
+  // already skips it, and the operator should remove or re-add it.
+  const stale = models.filter((m) => catalogue && !catalogueIDs.has(m.id))
+
   const patch = useMutation({
     mutationFn: ({ m, body }: { m: ModelView; body: { enabled: boolean } }) =>
       api.patchModel(m.provider_id, m.id, body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['models'] })
+      qc.invalidateQueries({ queryKey: ['provider-models'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : '更新失败'),
   })
+
+  const remove = useMutation({
+    mutationFn: (modelID: string) => api.removeProviderModel(provider.id, modelID),
+    onSuccess: () => {
+      toast.success('模型已移除')
+      qc.invalidateQueries({ queryKey: ['models'] })
+      qc.invalidateQueries({ queryKey: ['provider-models'] })
+      qc.invalidateQueries({ queryKey: ['providers'] })
+      qc.invalidateQueries({ queryKey: ['playground-models'] })
+    },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : '移除失败'),
+  })
+
+  const add = useMutation({
+    mutationFn: (modelIDs: string[]) => api.addProviderModels(provider.id, modelIDs),
+    onSuccess: (res) => {
+      toast.success(res.added > 0 ? `已添加 ${res.added} 个模型` : '模型已存在')
+      setAdding(false)
+      setDraftID('')
+      qc.invalidateQueries({ queryKey: ['models'] })
+      qc.invalidateQueries({ queryKey: ['provider-models'] })
+      qc.invalidateQueries({ queryKey: ['providers'] })
+      qc.invalidateQueries({ queryKey: ['playground-models'] })
+    },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : '添加失败'),
+  })
+  const startAdding = () => {
+    setAdding(true)
+    setDraftID('')
+  }
+  const cancelAdding = () => {
+    setAdding(false)
+    setDraftID('')
+  }
 
   const saveAliases = useMutation({
     mutationFn: (rows: { m: ModelView; alias: string }[]) =>
@@ -544,51 +625,176 @@ function ModelList({ models }: { models: ModelView[] }) {
         return next
       })
       qc.invalidateQueries({ queryKey: ['models'] })
+      qc.invalidateQueries({ queryKey: ['provider-models'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : '保存失败'),
   })
 
-  if (models.length === 0) {
+  const noCatalogue = !provider.in_memory || catalogueError != null
+
+  return (
+    <div>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="text-xs text-muted-foreground">
+          {models.length} 个已添加
+          {catalogue && ` · 插件支持 ${catalogue.length} 个`}
+        </span>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={noCatalogue || catalogueLoading}
+          onClick={startAdding}
+        >
+          <Plus className="mr-1 h-3.5 w-3.5" />
+          添加模型
+        </Button>
+      </div>
+
+      {models.length === 0 && !adding ? (
+        <p className="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
+          还没有添加模型。点「添加模型」从插件支持的列表里选。
+        </p>
+      ) : (
+        <div className="overflow-hidden rounded-md border">
+          {models.map((m) => {
+            const missing = catalogue != null && !catalogueIDs.has(m.id)
+            return (
+              <div key={rowKey(m)} className="border-b px-3 py-2 last:border-0">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-mono text-sm">{m.name}</span>
+                      {missing && <Badge variant="danger">插件已移除</Badge>}
+                    </div>
+                    <div className="truncate text-xs text-muted-foreground">
+                      上游 {m.upstream_id} · {m.kind}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Switch
+                      checked={m.enabled}
+                      onCheckedChange={(v) => patch.mutate({ m, body: { enabled: v } })}
+                    />
+                    <IconButton
+                      variant="ghost"
+                      size="icon-sm"
+                      label="移除模型"
+                      onClick={() => {
+                        if (confirm(`移除模型「${m.name}」？别名与价格覆盖会一并清除，插件文件不受影响。`)) {
+                          remove.mutate(m.id)
+                        }
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </IconButton>
+                  </div>
+                </div>
+                <AliasInput
+                  value={aliasOf(m)}
+                  placeholder={m.id}
+                  onChange={(v) => setDrafts((d) => ({ ...d, [rowKey(m)]: v }))}
+                />
+              </div>
+            )
+          })}
+
+          {adding && (
+            <DraftModelRow
+              available={available}
+              value={draftID}
+              onChange={setDraftID}
+              pending={add.isPending}
+              onCancel={cancelAdding}
+              onSave={() => add.mutate([draftID])}
+            />
+          )}
+        </div>
+      )}
+
+      {stale.length > 0 && (
+        <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
+          有 {stale.length} 个模型插件已不再声明，路由会跳过它们；请移除或重新添加。
+        </p>
+      )}
+
+      {models.length > 0 && (
+        <Button
+          className="mt-3"
+          onClick={() => saveAliases.mutate(changed)}
+          disabled={changed.length === 0 || saveAliases.isPending}
+        >
+          {saveAliases.isPending ? '保存中…' : '保存别名'}
+        </Button>
+      )}
+
+      {!provider.in_memory && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          适配器当前未加载，无法读取插件支持的模型。请先重新加载插件。
+        </p>
+      )}
+    </div>
+  )
+}
+
+// DraftModelRow is the in-place "add a model" row. It looks like a real row so
+// the list never jumps to a dialog; picking a model and saving turns it into a
+// permanent row.
+function DraftModelRow({
+  available, value, onChange, pending, onCancel, onSave,
+}: {
+  available: PluginModel[]
+  value: string
+  onChange: (id: string) => void
+  pending: boolean
+  onCancel: () => void
+  onSave: () => void
+}) {
+  const selected = available.find((m) => m.id === value)
+
+  if (available.length === 0) {
     return (
-      <p className="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
-        适配器没有声明模型
-      </p>
+      <div className="flex items-center justify-between gap-3 px-3 py-2">
+        <span className="text-xs text-muted-foreground">插件支持的所有模型都已添加。</span>
+        <Button variant="ghost" size="sm" onClick={onCancel}>关闭</Button>
+      </div>
     )
   }
 
   return (
-    <div>
-      <div className="overflow-hidden rounded-md border">
-        {models.map((m) => (
-          <div key={rowKey(m)} className="border-b px-3 py-2 last:border-0">
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="truncate font-mono text-sm">{m.name}</div>
-                <div className="truncate text-xs text-muted-foreground">
-                  上游 {m.upstream_id} · {m.kind}
-                </div>
-              </div>
-              <Switch
-                checked={m.enabled}
-                onCheckedChange={(v) => patch.mutate({ m, body: { enabled: v } })}
-              />
+    <div className="bg-muted/30 px-3 py-2">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <Select value={value} onValueChange={onChange}>
+            <SelectTrigger className="h-8 w-full font-mono text-sm">
+              <SelectValue placeholder="选择插件支持的模型" />
+            </SelectTrigger>
+            <SelectContent>
+              {available.map((m) => (
+                <SelectItem key={m.id} value={m.id}>
+                  <span className="font-mono">{m.id}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {m.upstream_id !== m.id ? `上游 ${m.upstream_id} · ` : ''}{m.kind}
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {selected && (
+            <div className="mt-1 truncate text-xs text-muted-foreground">
+              上游 {selected.upstream_id} · {selected.kind}
             </div>
-            <AliasInput
-              value={aliasOf(m)}
-              placeholder={m.id}
-              onChange={(v) => setDrafts((d) => ({ ...d, [rowKey(m)]: v }))}
-            />
-          </div>
-        ))}
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button variant="ghost" size="sm" onClick={onCancel} disabled={pending}>
+            取消
+          </Button>
+          <Button size="sm" onClick={onSave} disabled={!value || pending}>
+            {pending ? '添加中…' : '添加'}
+          </Button>
+        </div>
       </div>
-      <Button
-        className="mt-3"
-        onClick={() => saveAliases.mutate(changed)}
-        disabled={changed.length === 0 || saveAliases.isPending}
-      >
-        {saveAliases.isPending ? '保存中…' : '保存别名'}
-      </Button>
     </div>
   )
 }
@@ -654,10 +860,9 @@ function CreateProviderDialog({
         plugin_id: pluginID, base_url: baseURL.trim(), weight, priority,
       }),
     onSuccess: () => {
-      toast.success('供应商已创建')
+      toast.success('供应商已创建，请在抽屉里添加模型')
       onCreated()
-    },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '创建失败'),
+    },    onError: (e) => toast.error(e instanceof ApiError ? e.message : '创建失败'),
   })
 
   return (

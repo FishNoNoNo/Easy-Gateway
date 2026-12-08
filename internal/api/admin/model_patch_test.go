@@ -28,10 +28,16 @@ func TestPatchModelWithSlashInID(t *testing.T) {
 		c.Next()
 	})
 	g.POST("/providers", s.handleCreateProvider)
+	g.POST("/providers/:id/models", s.RequireCSRF(), s.handleAddProviderModels)
 	g.PATCH("/models", s.RequireCSRF(), s.handlePatchModel)
 
 	if w := doJSON(r, "POST", "/api/providers", `{"id":"p1","plugin_id":"slashy"}`); w.Code != 200 {
 		t.Fatalf("setup create failed: %d %s", w.Code, w.Body.String())
+	}
+	// Creating a provider adds no models; the harness adds the one it needs.
+	if w := doCSRF(r, "POST", "/api/providers/p1/models",
+		`{"model_ids":["`+modelID+`"]}`); w.Code != 200 {
+		t.Fatalf("setup add model failed: %d %s", w.Code, w.Body.String())
 	}
 
 	patch := func(body string) *httptest.ResponseRecorder {

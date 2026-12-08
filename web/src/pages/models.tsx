@@ -120,7 +120,7 @@ export function ModelsPage() {
     <div>
       <PageHeader
         title="模型"
-        description="所有供应商声明的模型总览。对外名称默认是模型 ID，设置别名后只暴露别名。"
+        description="所有供应商已添加的模型。对外名称默认是模型 ID，设置别名后只暴露别名。在供应商抽屉里从插件支持的模型中选择添加。"
       />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">

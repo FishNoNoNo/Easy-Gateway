@@ -51,9 +51,9 @@ func (s *Store) DeleteProvider(ctx context.Context, id string) error {
 	})
 }
 
-// DeclaredModel is the store's view of one model an adapter declares. The
-// loader converts provider.ModelSpec into this shape so store stays free of a
-// dependency on the provider package.
+// DeclaredModel is one model an adapter declares, in the shape the store
+// writes. The admin API converts provider.ModelSpec into this so store stays
+// free of a dependency on the provider package.
 type DeclaredModel struct {
 	ID         string
 	UpstreamID string
@@ -64,25 +64,46 @@ type DeclaredModel struct {
 	Raw        []byte
 }
 
-// SyncProviderModels materialises a plugin's declared models as rows for one
-// provider. Alias and enabled already set by the operator are preserved.
-func (s *Store) SyncProviderModels(ctx context.Context, providerID string, models []DeclaredModel) error {
-	keep := make([]string, 0, len(models))
-	for _, m := range models {
-		upstream := m.UpstreamID
-		if upstream == "" {
-			upstream = m.ID
-		}
-		keep = append(keep, m.ID)
-		if err := s.UpsertModel(ctx, &Model{
-			ProviderID: providerID, ID: m.ID, UpstreamID: upstream, Kind: m.Kind,
-			Endpoints: m.Endpoints, Caps: m.Caps, Pricing: m.Pricing,
-			Raw: m.Raw, Enabled: true,
-		}); err != nil {
+// AddProviderModel materialises one model the operator explicitly added to a
+// provider. Nothing happens when the row already exists: alias, enabled and
+// pricing are operator state and must survive a re-add.
+//
+// A model row is never created implicitly. The adapter's declared models are
+// only a catalogue; the models table is the operator's chosen subset.
+func (s *Store) AddProviderModel(ctx context.Context, providerID string, m DeclaredModel) (bool, error) {
+	upstream := m.UpstreamID
+	if upstream == "" {
+		upstream = m.ID
+	}
+	res := s.DB.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&Model{
+		ProviderID: providerID, ID: m.ID, UpstreamID: upstream, Kind: m.Kind,
+		Endpoints: m.Endpoints, Caps: m.Caps, Pricing: m.Pricing,
+		Raw: m.Raw, Enabled: true,
+	})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
+// DeleteProviderModel removes one model from a provider and drops its price
+// overrides, which are meaningless without the row. The adapter file is not
+// touched.
+func (s *Store) DeleteProviderModel(ctx context.Context, providerID, modelID string) error {
+	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("provider_id = ? AND model_id = ?", providerID, modelID).
+			Delete(&PriceOverride{}).Error; err != nil {
 			return err
 		}
-	}
-	return s.EnableModelsExcept(ctx, providerID, keep)
+		res := tx.Where("provider_id = ? AND id = ?", providerID, modelID).Delete(&Model{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 // UpsertPlugin records an adapter file's capabilities.
@@ -157,10 +178,13 @@ func (s *Store) ListProviders(ctx context.Context) ([]*Provider, error) {
 	return out, nil
 }
 
-// UpsertModel records a model declared by an adapter.
+// UpsertModel records a model row, updating its declared shape on conflict but
+// never its operator-visible name (alias).
 //
-// The alias is not updated on conflict: the operator-visible name survives an
-// adapter reload.
+// Production paths use AddProviderModel instead: a model row exists only
+// because an operator added it, so re-declaration must not silently re-enable
+// or reshape anything they configured. UpsertModel exists for imports and
+// tests.
 func (s *Store) UpsertModel(ctx context.Context, m *Model) error {
 	return s.DB.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "provider_id"}, {Name: "id"}},
@@ -169,19 +193,6 @@ func (s *Store) UpsertModel(ctx context.Context, m *Model) error {
 			"pricing_json", "raw_json", "enabled",
 		}),
 	}).Create(m).Error
-}
-
-// EnableModelsExcept enables models in keep and disables the rest of a provider.
-func (s *Store) EnableModelsExcept(ctx context.Context, providerID string, keep []string) error {
-	tx := s.DB.WithContext(ctx).Model(&Model{}).Where("provider_id = ?", providerID)
-	if len(keep) == 0 {
-		return tx.Update("enabled", false).Error
-	}
-	return s.DB.WithContext(ctx).
-		Model(&Model{}).
-		Where("provider_id = ?", providerID).
-		Where("id NOT IN ?", keep).
-		Update("enabled", false).Error
 }
 
 // ListModels returns models, optionally for one provider.

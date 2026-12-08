@@ -55,11 +55,25 @@ func newDataServer(t *testing.T, specs map[string]*provider.Spec) (*Server, *gin
 }
 
 func doJSON(r *gin.Engine, method, path, body string) *httptest.ResponseRecorder {
+	return doJSONHeaders(r, method, path, body, nil)
+}
+
+// doJSONHeaders is doJSON with extra request headers. Routes behind
+// RequireCSRF need X-Requested-With.
+func doJSONHeaders(r *gin.Engine, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	return w
+}
+
+// doCSRF is doJSON for routes behind RequireCSRF.
+func doCSRF(r *gin.Engine, method, path, body string) *httptest.ResponseRecorder {
+	return doJSONHeaders(r, method, path, body, map[string]string{"X-Requested-With": "egw"})
 }
 
 func TestCreateProviderRequiresBaseURLWhenPluginHasNone(t *testing.T) {
