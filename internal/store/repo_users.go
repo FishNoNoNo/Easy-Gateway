@@ -74,7 +74,9 @@ func (s *Store) ListUsersPage(ctx context.Context, f UserFilter) (Page[*User], e
 		return Page[*User]{}, err
 	}
 	var out []*User
-	if err := build().Order("created_at").Limit(pageSize).Offset((page - 1) * pageSize).Find(&out).Error; err != nil {
+	// Newest first: a freshly created account is on page 1, so the operator
+	// does not have to search for it. id breaks ties so paging stays stable.
+	if err := build().Order("created_at DESC").Order("id DESC").Limit(pageSize).Offset((page - 1) * pageSize).Find(&out).Error; err != nil {
 		return Page[*User]{}, err
 	}
 	return NewPage(out, total, page, pageSize), nil

@@ -23,19 +23,22 @@ export function UsersPage() {
   const { auth } = useAuth()
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(20)
+  // `q` is what is typed; `applied` is the term actually sent to the server.
+  // The list only re-queries on Enter (or the search button), never while the
+  // operator is still typing an address.
   const [q, setQ] = React.useState('')
-  const [debounced, setDebounced] = React.useState('')
+  const [applied, setApplied] = React.useState('')
   const [role, setRole] = React.useState('')
   const [creating, setCreating] = React.useState(false)
 
-  React.useEffect(() => {
-    const t = setTimeout(() => setDebounced(q), 300)
-    return () => clearTimeout(t)
-  }, [q])
+  const applySearch = (term: string) => {
+    setApplied(term.trim())
+    setPage(1)
+  }
 
   const users = useQuery({
-    queryKey: ['users', page, pageSize, debounced, role],
-    queryFn: () => api.users({ page, page_size: pageSize, q: debounced || undefined, role: role || undefined }),
+    queryKey: ['users', page, pageSize, applied, role],
+    queryFn: () => api.users({ page, page_size: pageSize, q: applied || undefined, role: role || undefined }),
   })
 
   // In-row enable/disable. The row flips optimistically so the switch feels
@@ -151,11 +154,24 @@ export function UsersPage() {
           <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
           <Input
             value={q}
-            onChange={(e) => { setQ(e.target.value); setPage(1) }}
-            placeholder="搜索邮箱"
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              // Ignore Enter that confirms an IME candidate (e.g. pinyin input).
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) applySearch(q)
+              if (e.key === 'Escape') { setQ(''); applySearch('') }
+            }}
+            placeholder="搜索邮箱，回车确认"
             className="pl-8"
           />
         </div>
+        <Button variant="outline" size="sm" onClick={() => applySearch(q)}>
+          搜索
+        </Button>
+        {applied && (
+          <Button variant="ghost" size="sm" onClick={() => { setQ(''); applySearch('') }}>
+            清除
+          </Button>
+        )}
         <Select value={role || 'all'} onValueChange={(v) => { setRole(v === 'all' ? '' : v); setPage(1) }}>
           <SelectTrigger className="w-36"><SelectValue placeholder="全部角色" /></SelectTrigger>
           <SelectContent>
@@ -185,6 +201,13 @@ export function UsersPage() {
           onClose={() => setCreating(false)}
           onCreated={() => {
             setCreating(false)
+            // The new account must be visible right away: drop any leftover
+            // search/role filter and go back to the first page, where the
+            // newest account sits.
+            setQ('')
+            setApplied('')
+            setRole('')
+            setPage(1)
             qc.invalidateQueries({ queryKey: ['users'] })
           }}
         />
