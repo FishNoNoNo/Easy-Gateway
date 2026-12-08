@@ -153,6 +153,13 @@ export function UsersPage() {
         <div className="relative w-64">
           <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
           <Input
+            // keep autofill out of the search box: without these, Chrome
+            // classifies it as the page's username field and writes the saved
+            // account's address here whenever the create-user dialog's
+            // password field triggers credential autofill.
+            type="search"
+            name="q"
+            autoComplete="off"
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
@@ -161,7 +168,7 @@ export function UsersPage() {
               if (e.key === 'Escape') { setQ(''); applySearch('') }
             }}
             placeholder="搜索邮箱，回车确认"
-            className="pl-8"
+            className="pl-8 [&::-webkit-search-cancel-button]:hidden"
           />
         </div>
         <Button variant="outline" size="sm" onClick={() => applySearch(q)}>
@@ -256,11 +263,26 @@ function CreateUserDialog({ onClose, onCreated }: { onClose: () => void; onCreat
       <div className="space-y-3">
         <div className="space-y-1.5">
           <Label>邮箱</Label>
-          <Input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="dev@example.com" />
+          <Input
+            name="create-user-email"
+            autoComplete="off"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="dev@example.com"
+          />
         </div>
         <div className="space-y-1.5">
           <Label>密码</Label>
-          <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <Input
+            type="password"
+            name="create-user-password"
+            // "new-password" tells the credential manager this is a password
+            // being set, not a login, so choosing a saved account no longer
+            // offers to fill this dialog.
+            autoComplete="new-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
         </div>
         <div className="grid grid-cols-3 gap-3">
           <div className="space-y-1.5">

@@ -227,7 +227,15 @@ function EditUserDialog({
         </div>
         <div className="space-y-1.5">
           <Label>重置密码（留空则不修改）</Label>
-          <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <Input
+            type="password"
+            name="admin-reset-password"
+            // A password being set by an administrator, not a login: keeps the
+            // credential manager from offering to fill or update it.
+            autoComplete="new-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
         </div>
       </div>
     </Dialog>
