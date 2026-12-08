@@ -1,29 +1,32 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:17
     environment:
       POSTGRES_USER: egw
       POSTGRES_PASSWORD: egw
       POSTGRES_DB: easy_gateway
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - ./pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U egw -d easy_gateway"]
       interval: 5s
       timeout: 3s
       retries: 10
 
-  gateway:
+  app:
     build: .
     depends_on:
       postgres:
         condition: service_healthy
+    image: registry.no-fish.cn/easy-gateway:v0.1
+    env_file:
+      - .env
     environment:
       EG_LISTEN: 0.0.0.0:4327
       # SQLite by default; set EG_DB_DRIVER=postgres and point EG_DB_DSN at
       # the service below to use PostgreSQL.
       EG_DB_DRIVER: ${EG_DB_DRIVER:-sqlite}
-      EG_DB_DSN: ${EG_DB_DSN:-/app/data/gateway.db}
+      EG_DB_DSN: postgres://egw:egw@postgres:5432/easy_gateway?sslmode=disable
       EG_MASTER_KEY: ${EG_MASTER_KEY:?set EG_MASTER_KEY to 32 bytes base64}
       EG_GATEWAY_KEY_PEPPER: ${EG_GATEWAY_KEY_PEPPER:-change-me}
       EG_PROVIDERS_DIR: /app/providers
@@ -31,10 +34,5 @@ services:
       - "4327:4327"
     volumes:
       - ./providers:/app/providers:ro
-      - wal:/app/billing.wal
-      - data:/app/data
-
-volumes:
-  pgdata:
-  wal:
-  data:
+      - ./wal:/app/billing.wal
+      - ./data:/app/data
