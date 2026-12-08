@@ -34,7 +34,7 @@ type requestRow struct {
 	CachedTokens     int64       `json:"cached_tokens"`
 	CacheWriteTokens int64       `json:"cache_write_tokens"`
 	Images           int64       `json:"images"`
-	Seconds          float64     `json:"seconds"`
+	Duration          float64     `json:"duration"`
 	Chars            int64       `json:"chars"`
 	UsageEstimated   bool        `json:"usage_estimated"`
 	CostMicros       store.Money `json:"cost_micros"`
@@ -56,7 +56,7 @@ func newRequestRow(r *store.Request) requestRow {
 		RetryCount: r.RetryCount, LatencyMs: r.LatencyMs, TTFBMs: r.TTFBMs,
 		InputTokens: r.InputTokens, OutputTokens: r.OutputTokens,
 		CachedTokens: r.CachedTokens, CacheWriteTokens: r.CacheWriteTokens,
-		Images: r.Images, Seconds: r.Seconds, Chars: r.Chars,
+		Images: r.Images, Duration: r.Duration, Chars: r.Chars,
 		UsageEstimated: r.UsageEstimated,
 		CostMicros:     r.CostMicros, Currency: r.Currency,
 		BillingState: r.BillingState,

@@ -74,7 +74,7 @@ type UsagePath struct {
 	Cached      string            `json:"cached,omitempty"`
 	CacheWrite  string            `json:"cacheWrite,omitempty"`
 	Reasoning   string            `json:"reasoning,omitempty"`
-	AudioSecond string            `json:"audioSeconds,omitempty"`
+	AudioDuration string            `json:"audioDuration,omitempty"`
 	Chars       string            `json:"chars,omitempty"`
 	Images      string            `json:"images,omitempty"`
 	StreamEvent string            `json:"streamEvent,omitempty"`
@@ -144,7 +144,7 @@ type AsyncJobSpec struct {
 		StatusPath   string            `json:"statusPath"`
 		ProgressPath string            `json:"progressPath,omitempty"`
 		ResultPath   string            `json:"resultPath,omitempty"`
-		SecondsPath  string            `json:"secondsPath,omitempty"`
+		DurationPath  string            `json:"durationPath,omitempty"`
 		ErrorPath    string            `json:"errorPath,omitempty"`
 		IntervalMs   int               `json:"intervalMs,omitempty"`
 		TimeoutMs    int               `json:"timeoutMs,omitempty"`

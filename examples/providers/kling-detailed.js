@@ -110,7 +110,7 @@ defineProvider({
           },
           provider: { config: {} },
           async: { callbackUrl: 'https://gw.example.com/webhook/abc123' },
-          body: { prompt: '一只猫在弹钢琴', seconds: 5, size: '1280x720' },
+          body: { prompt: '一只猫在弹钢琴', duration: 5, size: '1280x720' },
           request: {
             baseUrl: 'https://api-beijing.klingai.com',
             url: 'https://api-beijing.klingai.com/v1/videos/text2video',
@@ -182,7 +182,7 @@ function toCreateRequest(ctx) {
     model_name: ctx.model.upstreamId,
     prompt: b.prompt || '',
     mode: b.mode || 'std',
-    duration: normaliseDuration(b.seconds),
+    duration: normaliseDuration(b.duration),
   }
   if (b.negative_prompt) upstreamBody.negative_prompt = b.negative_prompt
   if (b.size) upstreamBody.aspect_ratio = sizeToAspect(b.size)
@@ -190,11 +190,11 @@ function toCreateRequest(ctx) {
   if (ctx.async && ctx.async.callbackUrl) upstreamBody.callback_url = ctx.async.callbackUrl
 
   // 异步任务创建前按「单价 × 预估时长」预扣；ctx.pricing 已是微美元/单位。
-  const seconds = Number(b.seconds || 5)
+  const duration = Number(b.duration || 5)
   const unit = (ctx.pricing && ctx.pricing.perSecond) || 0
   ctx.reserve = {
-    micros: Math.round(unit * seconds),
-    reason: 'perSecond ' + unit + ' × ' + seconds + 's',
+    micros: Math.round(unit * duration),
+    reason: 'perSecond ' + unit + ' × ' + duration + 's',
   }
 
   return { method: 'POST', path: '/v1/videos/text2video', body: upstreamBody }
@@ -251,7 +251,7 @@ function parsePollResponse(ctx) {
       status: 'completed',
       progress: 100,
       urls: [first.url],
-      seconds: toNumber(first.duration),
+      duration: toNumber(first.duration),
       size: first.width && first.height ? first.width + 'x' + first.height : undefined,
     }
   }

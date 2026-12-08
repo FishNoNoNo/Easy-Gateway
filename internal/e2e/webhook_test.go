@@ -35,7 +35,7 @@ const webhookAdapter = `defineProvider({
   beforeRequest(ctx) {
     ctx.async.enabled = true
     const b = ctx.body || {}
-    const body = { prompt: b.prompt, seconds: Number(b.seconds || 5) }
+    const body = { prompt: b.prompt, duration: Number(b.duration || 5) }
     if (ctx.async && ctx.async.callbackUrl) body.callback_url = ctx.async.callbackUrl
     return { method: 'POST', path: '/v1/videos', body: body }
   },
@@ -51,7 +51,7 @@ const webhookAdapter = `defineProvider({
       status: 'completed',
       progress: 100,
       urls: ['https://cdn/w.mp4'],
-      seconds: 4,
+      duration: 4,
     }
   }
 })`
@@ -59,7 +59,7 @@ const webhookAdapter = `defineProvider({
 // createWebhookJob creates a task through /v1/videos.
 func createWebhookJob(t *testing.T, h *harness, prompt string, seen *string) (jobID, callbackURL string) {
 	t.Helper()
-	body := fmt.Sprintf(`{"model":"wh-a","prompt":%q,"seconds":4}`, prompt)
+	body := fmt.Sprintf(`{"model":"wh-a","prompt":%q,"duration":4}`, prompt)
 	resp, respBody := h.post(t, "/v1/videos", body)
 	if resp.StatusCode != 200 {
 		t.Fatalf("create: status %d body %s", resp.StatusCode, respBody)
@@ -112,7 +112,7 @@ func TestEndToEndWebhookCompletesJob(t *testing.T) {
 
 	// A callback with an extra path segment and query must land on the same job.
 	path := "/webhook/" + jobID + "/kling/done?token=x"
-	body := `{"status":"done","urls":["https://cdn/w.mp4"],"seconds":4}`
+	body := `{"status":"done","urls":["https://cdn/w.mp4"],"duration":4}`
 	if status, resp := h.postRaw(t, path, body); status != http.StatusNoContent {
 		t.Fatalf("webhook status %d body %s", status, resp)
 	}
@@ -248,7 +248,7 @@ const noWebhookHookAdapter = `defineProvider({
 
 func TestEndToEndWebhookWithoutHookKeepsState(t *testing.T) {
 	h := newHarness(t, map[string]string{"nw": noWebhookHookAdapter}, webhookUpstream(t, nil).URL)
-	resp, body := h.post(t, "/v1/videos", `{"model":"nw-a","prompt":"x","seconds":2}`)
+	resp, body := h.post(t, "/v1/videos", `{"model":"nw-a","prompt":"x","duration":2}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("create %d %s", resp.StatusCode, body)
 	}
@@ -292,7 +292,7 @@ const signedWebhookAdapter = `defineProvider({
     return { method: 'POST', path: '/v1/videos', body: { prompt: (ctx.body || {}).prompt } }
   },
   onWebhook(ctx) {
-    return { status: 'completed', urls: ['https://cdn/s.mp4'], seconds: 3 }
+    return { status: 'completed', urls: ['https://cdn/s.mp4'], duration: 3 }
   }
 })`
 
@@ -360,7 +360,7 @@ func TestEndToEndWebhookConcurrentWithPoll(t *testing.T) {
 			_, _ = w.Write([]byte(`{"task_id":"up-1"}`))
 		case r.Method == "GET" && r.URL.Path == "/v1/videos/up-1":
 			// The poll reaches the same terminal state as the callback.
-			_, _ = w.Write([]byte(`{"status":"done","urls":["https://cdn/w.mp4"],"seconds":4}`))
+			_, _ = w.Write([]byte(`{"status":"done","urls":["https://cdn/w.mp4"],"duration":4}`))
 		default:
 			w.WriteHeader(404)
 		}

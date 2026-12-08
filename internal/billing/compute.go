@@ -94,7 +94,7 @@ func Compute(p *ResolvedPricing, u protocol.Usage) (int64, map[string]int64) {
 	add("output", u.Output*p.OutputPerMTok)
 	add("reasoning", u.Reasoning*p.ReasoningPerMTok)
 	add("images", u.Images*p.ImagePrice(u.ImageSize))
-	add("seconds", int64(math.Round(u.Seconds*float64(p.PerSecond))))
+	add("duration", int64(math.Round(u.Duration*float64(p.PerSecond))))
 	add("chars", u.Chars*p.PerChar)
 	if u.PerRequest != 0 {
 		add("request", u.PerRequest*p.PerRequest)

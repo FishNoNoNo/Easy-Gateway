@@ -239,7 +239,7 @@ export interface RequestRow {
   cached_tokens: number
   cache_write_tokens: number
   images: number
-  seconds: number
+  duration: number
   chars: number
   usage_estimated: boolean
   cost_micros: number

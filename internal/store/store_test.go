@@ -71,6 +71,19 @@ func TestUserAndGatewayKeyLifecycle(t *testing.T) {
 		t.Fatalf("used=%d want 100", got.UsedMicros)
 	}
 
+	// quota_micros = 0 means unlimited, the same rule ChargeGatewayKey uses.
+	un := &User{ID: "u0", Email: "u0@example.com", PasswordHash: "x", Role: "user", Status: "active"}
+	if err := st.CreateUser(ctx, un); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.ChargeUser(ctx, "u0", 1_000_000_000); err != nil || !ok {
+		t.Fatalf("unlimited charge refused: ok=%v err=%v", ok, err)
+	}
+	got, _ = st.GetUser(ctx, "u0")
+	if got.UsedMicros != 1_000_000_000 {
+		t.Fatalf("unlimited used=%d want 1000000000", got.UsedMicros)
+	}
+
 	// Gateway key.
 	k := &GatewayKey{ID: "k1", UserID: "u1", Name: "t", KeyPrefix: "sk-eg-abcdef",
 		KeyHash: "hash1", Status: "active", QuotaMicros: 500}

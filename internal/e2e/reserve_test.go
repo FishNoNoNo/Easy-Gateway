@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -185,3 +186,112 @@ const reserveBigAdapter = `defineProvider({
     ctx.reserve = { micros: 1000000, reason: 'big' }
   }
 })`
+
+// reserveEchoAdapter prices by echoing the reservation back. beforeSettle reads
+// ctx.reserve, so the hold and the final charge must match exactly.
+const reserveEchoAdapter = `defineProvider({
+  apiVersion: 1, id: 're', name: 'RE', baseUrl: '{{UPSTREAM}}',
+  auth: { type: 'bearer' },
+  models: [{ id: 're-a', kind: 'chat',
+    endpoints: [{ format: 'openai', path: '/v1/chat/completions' }],
+    pricing: { currency: 'USD', inputPerMTok: 1 } }],
+  hooks: ['beforeRequest', 'beforeSettle'],
+  beforeRequest(ctx) {
+    ctx.reserve = { micros: 250000, reason: 'estimate' }
+  },
+  beforeSettle(ctx) {
+    // ctx.reserve is still mounted here; echo it so the charge equals the hold.
+    return { micros: ctx.reserve.micros, currency: 'USD' }
+  }
+})`
+
+// TestEndToEndBeforeSettleSeesReserve proves beforeSettle can read ctx.reserve
+// on the synchronous path, and that echoing it settles to exactly that amount.
+func TestEndToEndBeforeSettleSeesReserve(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"x"}}]}`))
+	}))
+	defer up.Close()
+
+	h := newHarness(t, map[string]string{"re": reserveEchoAdapter}, up.URL)
+	resp, body := h.post(t, "/v1/chat/completions", `{"model":"re-a","messages":[]}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d %s", resp.StatusCode, body)
+	}
+	if got := h.usedMicros(t); got != 250_000 {
+		t.Fatalf("charged %d, want 250000 (ctx.reserve echoed)", got)
+	}
+}
+
+// reserveEchoAsyncAdapter does the same on the async path, where the terminal
+// ctx is rebuilt from the stored snapshot.
+const reserveEchoAsyncAdapter = `defineProvider({
+  apiVersion: 1, id: 'rea', name: 'REA', baseUrl: '{{UPSTREAM}}',
+  auth: { type: 'bearer' },
+  asyncDefaults: { intervalMs: 20, maxIntervalMs: 50, timeoutMs: 20000 },
+  models: [{ id: 'rea-a', kind: 'video' }],
+  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll', 'beforeSettle'],
+  beforeRequest(ctx) {
+    ctx.async.enabled = true
+    ctx.reserve = { micros: 400000, reason: 'estimate' }
+    ctx.request.method = 'POST'
+    ctx.request.url = ctx.provider.baseUrl + '/v1/videos'
+    ctx.request.body = { prompt: (ctx.body || {}).prompt }
+  },
+  afterCreate(ctx) {
+    return { jobId: (ctx.response.json || {}).task_id, status: 'queued' }
+  },
+  beforePoll(ctx) {
+    ctx.request.method = 'GET'
+    ctx.request.url = ctx.provider.baseUrl + '/v1/videos/' + encodeURIComponent(ctx.async.jobId)
+  },
+  afterPoll(ctx) {
+    const d = ctx.response.json || {}
+    if (d.status === 'done') {
+      return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'], duration: 5 }
+    }
+    return { status: 'in_progress', progress: d.progress }
+  },
+  beforeSettle(ctx) {
+    // Rebuilt from the snapshot: reserve must have survived it.
+    return { micros: ctx.reserve.micros, currency: 'USD' }
+  }
+})`
+
+func TestEndToEndBeforeSettleSeesReserveAsync(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/v1/videos":
+			_, _ = w.Write([]byte(`{"task_id":"v7"}`))
+		case r.Method == "GET" && r.URL.Path == "/v1/videos/v7":
+			_, _ = w.Write([]byte(`{"status":"done","progress":100}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer up.Close()
+
+	h := newHarness(t, map[string]string{"rea": reserveEchoAsyncAdapter}, up.URL)
+	resp, body := h.post(t, "/v1/videos", `{"model":"rea-a","prompt":"x"}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d %s", resp.StatusCode, body)
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil || out.ID == "" {
+		t.Fatalf("create body has no id: %s", body)
+	}
+	h.waitJob(t, out.ID, 5*time.Second)
+	deadline := time.Now().Add(5 * time.Second)
+	var got int64
+	for time.Now().Before(deadline) {
+		if got = h.usedMicros(t); got == 400_000 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got != 400_000 {
+		t.Fatalf("charged %d, want 400000 (ctx.reserve survived the snapshot)", got)
+	}
+}

@@ -45,7 +45,7 @@ defineProvider({
       model_name: ctx.model.upstreamId,
       prompt: b.prompt || '',
       mode: b.mode || 'std',
-      duration: normaliseDuration(b.seconds),
+      duration: normaliseDuration(b.duration),
     }
     if (b.negative_prompt) upstreamBody.negative_prompt = b.negative_prompt
     if (b.size) upstreamBody.aspect_ratio = sizeToAspect(b.size)
@@ -53,11 +53,11 @@ defineProvider({
     if (ctx.async && ctx.async.callbackUrl) upstreamBody.callback_url = ctx.async.callbackUrl
 
     // ctx.pricing 为微美元/单位。
-    const seconds = Number(b.seconds || 5)
+    const duration = Number(b.duration || 5)
     const unit = (ctx.pricing && ctx.pricing.perSecond) || 0
     ctx.reserve = {
-      micros: Math.round(unit * seconds),
-      reason: 'perSecond ' + unit + ' × ' + seconds + 's',
+      micros: Math.round(unit * duration),
+      reason: 'perSecond ' + unit + ' × ' + duration + 's',
     }
 
     return { method: 'POST', path: '/v1/videos/text2video', body: upstreamBody }
@@ -114,7 +114,7 @@ defineProvider({
         status: 'completed',
         progress: 100,
         urls: [first.url],
-        seconds: toNumber(first.duration),
+        duration: toNumber(first.duration),
         size: first.width && first.height ? first.width + 'x' + first.height : undefined,
       }
     }

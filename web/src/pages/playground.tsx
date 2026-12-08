@@ -901,7 +901,7 @@ interface VideoJob {
   id: string
   status: string
   progress?: number
-  seconds?: number
+  duration?: number
   /** Every artifact the task produced; the gateway resolves the final links. */
   result?: string[]
   error?: { code?: string; message?: string }
@@ -996,7 +996,7 @@ function VideoPanel({ model, onExchange }: { model: string; onExchange: (e: Exch
         <ExtraFields
           fields={fields}
           onChange={setFields}
-          hint="其余参数通过「添加字段」加入请求体，例如 seconds、size、negative_prompt。"
+          hint="其余参数通过「添加字段」加入请求体，例如 duration、size、negative_prompt。"
         />
         {fieldErrors.length > 0 && (
           <p className="text-xs text-red-600 dark:text-red-400">{fieldErrors.join('；')}</p>

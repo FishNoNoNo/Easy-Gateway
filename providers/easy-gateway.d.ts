@@ -77,7 +77,7 @@ declare interface Usage {
   cacheWrite?: number
   reasoning?: number
   images?: number
-  seconds?: number
+  duration?: number
   chars?: number
   /** 自定义维度，配合 pricing.perUnit 使用 */
   units?: Record<string, number>
@@ -101,30 +101,44 @@ declare interface Pricing {
   refundOnFailure?: boolean
 }
 
-/** ctx.pricing：已按汇率折算、以微美元/单位表示的价格 */
+/**
+ * ctx.pricing：以「模型声明币种」的百万分之一为单位的价格。
+ *
+ * 模型写了 `pricing: { currency: 'CNY' }`，这里所有数字就是百万分之一人民币；
+ * 写 USD 或不写，就是微美元。`ctx.pricing.currency` 给出当前币种。
+ *
+ * 规则：包装器里**所有金额**（ctx.pricing、ctx.reserve.micros、
+ * beforeSettle 返回值）都按这个币种书写，除非显式写了 `currency`。
+ * 折成 USD 只发生一次，在 Go 结算时。
+ */
 declare interface ResolvedPricing {
-  /** 微美元 / 1 token（数值上等于 USD/1M token 的标价） */
+  /** 本次价格的书写币种，缺省 USD */
+  currency?: 'USD' | 'CNY'
+  /** 每 1 token */
   inputPerMTok?: number
   outputPerMTok?: number
   cachedInputPerMTok?: number
   cacheWritePerMTok?: number
   reasoningPerMTok?: number
-  /** 微美元 / 张，键为 "尺寸" 或 "尺寸/质量" */
+  /** 每张，键为 "尺寸" 或 "尺寸/质量" */
   perImage?: Record<string, number>
-  /** 微美元 / 秒 */
+  /** 每秒 */
   perSecond?: number
-  /** 微美元 / 字符 */
+  /** 每字符 */
   perChar?: number
-  /** 微美元 / 次 */
+  /** 每次 */
   perRequest?: number
   perUnit?: { name: string; price: number; usageField: string }
   refundOnFailure?: boolean
 }
 
 declare interface Quote {
-  /** 金额，单位是 currency 的百万分之一（USD 即微美元） */
+  /**
+   * 金额，单位是 `currency` 的百万分之一。
+   * `currency` 缺省时继承模型声明币种（即 ctx.pricing.currency）。
+   */
   micros: MicroUSD
-  /** 金额的书写币种，缺省 USD */
+  /** 金额的书写币种；省略即模型声明币种 */
   currency?: 'USD' | 'CNY'
   breakdown?: Record<string, number>
 }
@@ -139,7 +153,7 @@ declare interface UsagePath {
   cached?: string
   cacheWrite?: string
   reasoning?: string
-  audioSeconds?: string
+  audioDuration?: string
   chars?: string
   images?: string
   /** 流式事件中 usage 对象所在路径，默认 'usage' */
@@ -245,7 +259,7 @@ declare interface AsyncCtx {
   status?: JobStatus
   progress?: number
   urls?: string[]
-  seconds?: number
+  duration?: number
   size?: string
   /** 网关生成的回调地址 */
   callbackUrl?: string
@@ -269,7 +283,7 @@ declare interface AsyncPollResult {
   status: JobStatus
   progress?: number
   urls?: string[]
-  seconds?: number
+  duration?: number
   size?: string
   error?: { code?: string; message?: string }
   /** 本轮之后再轮询一次 */
@@ -298,7 +312,7 @@ declare interface WebhookResult {
   status: JobStatus
   progress?: number
   urls?: string[]
-  seconds?: number
+  duration?: number
   size?: string
   error?: { code?: string; message?: string }
   /** 补写 ctx.async.jobId */
@@ -351,7 +365,7 @@ declare interface AsyncJobSpec {
     statusPath: string
     progressPath?: string
     resultPath?: string
-    secondsPath?: string
+    durationPath?: string
     errorPath?: string
     intervalMs?: number
     timeoutMs?: number
@@ -434,14 +448,14 @@ declare interface Ctx {
     model: string
     status: JobStatus
     progress: number
-    seconds: number
+    duration: number
     size?: string
     result?: string[]
     createdAt: number
     finishedAt?: number
     error?: { code?: string; message?: string }
   }
-  /** 已折算成微美元/单位的单价 */
+  /** 以模型声明币种计的单价；ctx.pricing.currency 给出币种 */
   readonly pricing?: ResolvedPricing
 
   // ---- 可写 ----
@@ -456,6 +470,7 @@ declare interface Ctx {
   usage?: Usage
   quote?: Quote
   /** 异步任务预扣 */
+  /** 预扣金额；currency 省略即模型声明币种 */
   reserve?: { micros: MicroUSD; reason?: string; currency?: 'USD' | 'CNY' }
   async?: AsyncCtx
   /** onWebhook 阶段的上游回调内容 */

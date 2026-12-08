@@ -77,7 +77,7 @@ declare interface Usage {
   cacheWrite?: number
   reasoning?: number
   images?: number
-  seconds?: number
+  duration?: number
   chars?: number
   /** 自定义维度，配合 pricing.perUnit 使用 */
   units?: Record<string, number>
@@ -139,7 +139,7 @@ declare interface UsagePath {
   cached?: string
   cacheWrite?: string
   reasoning?: string
-  audioSeconds?: string
+  audioDuration?: string
   chars?: string
   images?: string
   /** 流式事件中 usage 对象所在路径，默认 'usage' */
@@ -245,7 +245,7 @@ declare interface AsyncCtx {
   status?: JobStatus
   progress?: number
   urls?: string[]
-  seconds?: number
+  duration?: number
   size?: string
   /** 网关生成的回调地址 */
   callbackUrl?: string
@@ -269,7 +269,7 @@ declare interface AsyncPollResult {
   status: JobStatus
   progress?: number
   urls?: string[]
-  seconds?: number
+  duration?: number
   size?: string
   error?: { code?: string; message?: string }
   /** 本轮之后再轮询一次 */
@@ -298,7 +298,7 @@ declare interface WebhookResult {
   status: JobStatus
   progress?: number
   urls?: string[]
-  seconds?: number
+  duration?: number
   size?: string
   error?: { code?: string; message?: string }
   /** 补写 ctx.async.jobId */
@@ -351,7 +351,7 @@ declare interface AsyncJobSpec {
     statusPath: string
     progressPath?: string
     resultPath?: string
-    secondsPath?: string
+    durationPath?: string
     errorPath?: string
     intervalMs?: number
     timeoutMs?: number
@@ -434,14 +434,14 @@ declare interface Ctx {
     model: string
     status: JobStatus
     progress: number
-    seconds: number
+    duration: number
     size?: string
     result?: string[]
     createdAt: number
     finishedAt?: number
     error?: { code?: string; message?: string }
   }
-  /** 已折算成微美元/单位的单价 */
+  /** 以模型声明币种计的单价；ctx.pricing.currency 给出币种 */
   readonly pricing?: ResolvedPricing
 
   // ---- 可写 ----
@@ -456,6 +456,7 @@ declare interface Ctx {
   usage?: Usage
   quote?: Quote
   /** 异步任务预扣 */
+  /** 预扣金额；currency 省略即模型声明币种 */
   reserve?: { micros: MicroUSD; reason?: string; currency?: 'USD' | 'CNY' }
   async?: AsyncCtx
   /** onWebhook 阶段的上游回调内容 */

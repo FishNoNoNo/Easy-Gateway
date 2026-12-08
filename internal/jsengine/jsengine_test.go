@@ -315,7 +315,7 @@ defineProvider({
     return {
       status: w.body.status === 'done' ? 'completed' : 'failed',
       urls: w.body.urls,
-      seconds: w.body.seconds,
+      duration: w.body.duration,
       raw: { rest: w.rest, q: w.query.q, sig: w.headers['X-Signature'], text: w.text },
     }
   },
@@ -347,7 +347,7 @@ defineProvider({
 		Body:   map[string]any{"prompt": "waves"},
 		State:  map[string]any{"kept": true},
 		Webhook: &WebhookDoc{
-			Body:    map[string]any{"status": "done", "urls": []any{"https://cdn/a.mp4"}, "seconds": 4.0},
+			Body:    map[string]any{"status": "done", "urls": []any{"https://cdn/a.mp4"}, "duration": 4.0},
 			Text:    `{"status":"done"}`,
 			Headers: map[string]string{"X-Signature": "sig"},
 			Query:   map[string]string{"q": "1"},
@@ -371,8 +371,8 @@ defineProvider({
 	if len(rb.Async.URLs) != 1 || rb.Async.URLs[0] != "https://cdn/a.mp4" {
 		t.Fatalf("urls: %v", rb.Async.URLs)
 	}
-	if rb.Async.Seconds == nil || *rb.Async.Seconds != 4 {
-		t.Fatalf("seconds: %v", rb.Async.Seconds)
+	if rb.Async.Duration == nil || *rb.Async.Duration != 4 {
+		t.Fatalf("duration: %v", rb.Async.Duration)
 	}
 	m, ok := ret.(map[string]any)
 	if !ok {

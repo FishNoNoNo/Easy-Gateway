@@ -256,7 +256,7 @@ type Request struct {
 	CachedTokens     int64           `gorm:"not null;default:0" json:"cached_tokens"`
 	CacheWriteTokens int64           `gorm:"not null;default:0" json:"cache_write_tokens"`
 	Images           int64           `gorm:"not null;default:0" json:"images"`
-	Seconds          float64         `gorm:"not null;default:0" json:"seconds"`
+	Duration          float64         `gorm:"not null;default:0" json:"duration"`
 	Chars            int64           `gorm:"not null;default:0" json:"chars"`
 	Units            json.RawMessage `gorm:"column:units_json;type:text;serializer:json" json:"units_json,omitempty"`
 	UsageEstimated   bool            `gorm:"not null;default:false" json:"usage_estimated"`
@@ -288,7 +288,7 @@ type AsyncJob struct {
 	JobID         string          `gorm:"size:255;not null" json:"job_id"`
 	Status        string          `gorm:"index;size:16;not null;default:queued" json:"status"`
 	Progress      int             `gorm:"not null;default:0" json:"progress"`
-	Seconds       float64         `gorm:"not null;default:0" json:"seconds"`
+	Duration       float64         `gorm:"not null;default:0" json:"duration"`
 	Size          string          `gorm:"size:32" json:"size"`
 	Result        json.RawMessage `gorm:"column:result_json;type:text;serializer:json" json:"result_json"`
 	Error         json.RawMessage `gorm:"column:error_json;type:text;serializer:json" json:"error_json"`
