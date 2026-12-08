@@ -476,8 +476,7 @@ func (r *Runner) settleTerminalOn(ctx context.Context, job *store.AsyncJob, spec
 		actual = 0
 	}
 
-	won, err := r.cfg.Store.FinishJob(ctx, job.ID, string(job.Status), actual,
-		job.Result, job.Error)
+	won, err := r.cfg.Store.FinishJob(ctx, job, actual)
 	if err != nil {
 		r.cfg.Log.Warn("finish job", "job", job.ID, "err", err)
 		return

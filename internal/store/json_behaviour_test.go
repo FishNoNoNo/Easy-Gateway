@@ -205,7 +205,8 @@ func TestUpdatesNormaliseTimesToUTC(t *testing.T) {
 	assertStoredUTCText(t, st, "async_jobs", "next_poll_at", "id", jobID)
 
 	// Struct update path: FinishJob.
-	if _, err := st.FinishJob(ctx, jobID, "succeeded", 0, []byte(`{}`), []byte(`{}`)); err != nil {
+	job.Status = "succeeded"
+	if _, err := st.FinishJob(ctx, job, 0); err != nil {
 		t.Fatal(err)
 	}
 	assertStoredUTCText(t, st, "async_jobs", "finished_at", "id", jobID)
