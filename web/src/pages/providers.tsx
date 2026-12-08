@@ -511,15 +511,42 @@ function KeyList({
 
 function ModelList({ models }: { models: ModelView[] }) {
   const qc = useQueryClient()
+  // Alias drafts, keyed by row. Nothing is written until the user presses
+  // save, so a half-typed alias never reaches the server.
+  const [drafts, setDrafts] = React.useState<Record<string, string>>({})
+
+  const rowKey = (m: ModelView) => m.provider_id + '/' + m.id
+  const aliasOf = (m: ModelView) => drafts[rowKey(m)] ?? m.alias
+  const changed = models
+    .map((m) => ({ m, alias: aliasOf(m).trim() }))
+    .filter(({ m, alias }) => alias !== m.alias)
 
   const patch = useMutation({
-    mutationFn: ({ m, body }: { m: ModelView; body: { enabled?: boolean; alias?: string } }) =>
+    mutationFn: ({ m, body }: { m: ModelView; body: { enabled: boolean } }) =>
       api.patchModel(m.provider_id, m.id, body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['models'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
     onError: (e) => toast.error(e instanceof ApiError ? e.message : '更新失败'),
+  })
+
+  const saveAliases = useMutation({
+    mutationFn: (rows: { m: ModelView; alias: string }[]) =>
+      Promise.all(rows.map(({ m, alias }) => api.patchModel(m.provider_id, m.id, { alias }))),
+    onSuccess: (_res, rows) => {
+      toast.success('别名已保存')
+      // Keep the saved values on screen instead of snapping back to the
+      // pre-refetch rows.
+      setDrafts((d) => {
+        const next = { ...d }
+        for (const { m, alias } of rows) next[rowKey(m)] = alias
+        return next
+      })
+      qc.invalidateQueries({ queryKey: ['models'] })
+      qc.invalidateQueries({ queryKey: ['playground-models'] })
+    },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : '保存失败'),
   })
 
   if (models.length === 0) {
@@ -531,57 +558,56 @@ function ModelList({ models }: { models: ModelView[] }) {
   }
 
   return (
-    <div className="overflow-hidden rounded-md border">
-      {models.map((m) => (
-        <div key={m.provider_id + m.id} className="border-b px-3 py-2 last:border-0">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="truncate font-mono text-sm">{m.name}</div>
-              <div className="truncate text-xs text-muted-foreground">
-                上游 {m.upstream_id} · {m.kind}
+    <div>
+      <div className="overflow-hidden rounded-md border">
+        {models.map((m) => (
+          <div key={rowKey(m)} className="border-b px-3 py-2 last:border-0">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="truncate font-mono text-sm">{m.name}</div>
+                <div className="truncate text-xs text-muted-foreground">
+                  上游 {m.upstream_id} · {m.kind}
+                </div>
               </div>
+              <Switch
+                checked={m.enabled}
+                onCheckedChange={(v) => patch.mutate({ m, body: { enabled: v } })}
+              />
             </div>
-            <Switch
-              checked={m.enabled}
-              onCheckedChange={(v) => patch.mutate({ m, body: { enabled: v } })}
+            <AliasInput
+              value={aliasOf(m)}
+              placeholder={m.id}
+              onChange={(v) => setDrafts((d) => ({ ...d, [rowKey(m)]: v }))}
             />
           </div>
-          <AliasInput
-            value={m.alias}
-            placeholder={m.id}
-            onCommit={(alias) => patch.mutate({ m, body: { alias } })}
-          />
-        </div>
-      ))}
+        ))}
+      </div>
+      <Button
+        className="mt-3"
+        onClick={() => saveAliases.mutate(changed)}
+        disabled={changed.length === 0 || saveAliases.isPending}
+      >
+        {saveAliases.isPending ? '保存中…' : '保存别名'}
+      </Button>
     </div>
   )
 }
 
-// AliasInput commits on blur or Enter so typing does not fire a request per key.
+// AliasInput is controlled: the parent owns the draft and decides when it is
+// written to the server.
 function AliasInput({
-  value, placeholder, onCommit,
+  value, placeholder, onChange,
 }: {
   value: string
   placeholder: string
-  onCommit: (v: string) => void
+  onChange: (v: string) => void
 }) {
-  const [draft, setDraft] = React.useState(value)
-  React.useEffect(() => setDraft(value), [value])
-
-  function commit() {
-    if (draft.trim() !== value) onCommit(draft.trim())
-  }
-
   return (
     <div className="mt-2 flex items-center gap-2">
       <Label className="w-14 shrink-0 text-xs">别名</Label>
       <Input
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-        }}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
         placeholder={`留空则对外用 ${placeholder}`}
         className="h-8 text-xs"
       />
