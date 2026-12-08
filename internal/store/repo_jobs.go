@@ -52,14 +52,21 @@ func (s *Store) UpdateJobProgress(ctx context.Context, j *AsyncJob) error {
 // FinishJob moves a job to a terminal status. It returns false when another
 // instance already settled it. A struct update keeps serializer:json in
 // effect for result_json/error_json.
-func (s *Store) FinishJob(ctx context.Context, id, status string, settledMicros int64, result, errJSON []byte) (bool, error) {
+//
+// The terminal poll's progress, duration and size are written here: a terminal
+// poll never goes through UpdateJobProgress, so leaving them out would let a
+// finished job keep the previous poll's numbers.
+func (s *Store) FinishJob(ctx context.Context, j *AsyncJob, settledMicros int64) (bool, error) {
 	res := s.DB.WithContext(ctx).Model(&AsyncJob{}).
-		Where("id = ? AND billing_state = ? AND status IN ?", id, "reserve", []string{"queued", "in_progress"}).
-		Select("status", "settled_micros", "result_json", "error_json", "billing_state",
+		Where("id = ? AND billing_state = ? AND status IN ?", j.ID, "reserve", []string{"queued", "in_progress"}).
+		Select("status", "progress", "duration", "size", "settled_micros",
+			"result_json", "error_json", "billing_state",
 			"finished_at", "lease_owner", "lease_expires_at").
 		Updates(&AsyncJob{
-			Status: status, SettledMicros: settledMicros,
-			Result: json.RawMessage(result), Error: json.RawMessage(errJSON),
+			Status: j.Status, Progress: j.Progress,
+			Duration: j.Duration, Size: j.Size,
+			SettledMicros: settledMicros,
+			Result:        json.RawMessage(j.Result), Error: json.RawMessage(j.Error),
 			BillingState: "settled", FinishedAt: ptrTime(time.Now().UTC()),
 			LeaseOwner: "", LeaseExpiresAt: nil,
 		})

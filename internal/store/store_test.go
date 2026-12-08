@@ -195,11 +195,24 @@ func TestJobClaimAndSettleOnce(t *testing.T) {
 	}
 
 	// Terminal settlement is idempotent.
-	won, err := st.FinishJob(ctx, "job1", "completed", 500, []byte(`{"urls":["u"]}`), []byte("{}"))
+	job.Status = "completed"
+	job.Progress, job.Duration, job.Size = 100, 12.5, "1024x1024"
+	job.Result = []byte(`{"urls":["u"]}`)
+	won, err := st.FinishJob(ctx, job, 500)
 	if err != nil || !won {
 		t.Fatalf("first settle: won=%v err=%v", won, err)
 	}
-	won, err = st.FinishJob(ctx, "job1", "completed", 500, nil, nil)
+	// The terminal poll's numbers land with the terminal status: Finishing
+	// must not keep the previous poll's progress/duration.
+	stored, err := st.GetJob(ctx, "job1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Progress != 100 || stored.Duration != 12.5 || stored.Size != "1024x1024" {
+		t.Fatalf("terminal fields not persisted: progress=%d duration=%v size=%q",
+			stored.Progress, stored.Duration, stored.Size)
+	}
+	won, err = st.FinishJob(ctx, job, 500)
 	if err != nil {
 		t.Fatal(err)
 	}
