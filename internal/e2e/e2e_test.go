@@ -132,19 +132,19 @@ func newHarness(t *testing.T, adapters map[string]string, upstreamURL string) *h
 		if !ok {
 			t.Fatalf("plugin %s not loaded", id)
 		}
-		declared := make([]store.DeclaredModel, 0, len(lp.Spec.Models))
 		for _, m := range lp.Spec.Models {
 			e, _ := json.Marshal(m.Endpoints)
 			c, _ := json.Marshal(m.Caps)
 			pr, _ := json.Marshal(m.Pricing)
 			raw, _ := json.Marshal(m)
-			declared = append(declared, store.DeclaredModel{
+			// The harness mirrors what the admin API does: models are added
+			// explicitly, never materialised from the adapter automatically.
+			if _, err := st.AddProviderModel(ctx, pid, store.DeclaredModel{
 				ID: m.ID, UpstreamID: m.UpstreamName(), Kind: string(m.Kind),
 				Endpoints: e, Caps: c, Pricing: pr, Raw: raw,
-			})
-		}
-		if err := st.SyncProviderModels(ctx, pid, declared); err != nil {
-			t.Fatal(err)
+			}); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 

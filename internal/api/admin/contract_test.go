@@ -59,6 +59,7 @@ func TestTypesContract(t *testing.T) {
 		{"ModelView", []string{"provider_id", "id", "name", "kind", "enabled"}},
 		{"Provider", []string{"id", "display_name", "plugin_id", "in_memory", "has_hooks", "models", "weight", "priority", "base_url"}},
 		{"Plugin", []string{"id", "name", "file", "model_count", "provider_count"}},
+		{"PluginModel", []string{"id", "upstream_id", "kind"}},
 	}
 	for _, c := range handCases {
 		fields, ok := interfaces[c.ts]

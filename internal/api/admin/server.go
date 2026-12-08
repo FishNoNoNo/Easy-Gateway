@@ -86,7 +86,11 @@ func (s *Server) Routes(r *gin.Engine) {
 	admin.POST("/providers/:id/reload", s.RequireCSRF(), s.handleReload)
 	admin.POST("/providers/:id/test", s.RequireCSRF(), s.handleTestProvider)
 	admin.GET("/plugins", s.handlePlugins)
+	admin.GET("/plugins/:id/models", s.handlePluginModels)
 	admin.PATCH("/models", s.RequireCSRF(), s.handlePatchModel)
+	admin.GET("/providers/:id/models", s.handleProviderModels)
+	admin.POST("/providers/:id/models", s.RequireCSRF(), s.handleAddProviderModels)
+	admin.DELETE("/providers/:id/models", s.RequireCSRF(), s.handleDeleteProviderModel)
 	admin.GET("/provider-keys", s.handleProviderKeys)
 	admin.POST("/provider-keys", s.RequireCSRF(), s.handleCreateProviderKey)
 	admin.PATCH("/provider-keys/:id", s.RequireCSRF(), s.handlePatchProviderKey)
@@ -341,7 +345,8 @@ func (s *Server) handleProviders(c *gin.Context) {
 	for _, p := range plugins {
 		pluginByID[p.ID] = p
 	}
-	// Model counts come from the declared set, not the provider rows.
+	// models is the number the operator added to each provider (rows in the
+	// models table), not what the adapter declares.
 	views, _ := s.Store.ListModelViews(c.Request.Context(), "")
 	counts := map[string]int{}
 	for _, v := range views {
@@ -454,10 +459,8 @@ func (s *Server) handleCreateProvider(c *gin.Context) {
 		writeErr(c, err)
 		return
 	}
-	if err := s.syncProviderModels(c.Request.Context(), p); err != nil {
-		writeErr(c, err)
-		return
-	}
+	// No model rows are created here. The plugin's declared models are only a
+	// catalogue; the operator adds the ones this instance should offer.
 	s.rebuildRouter(c.Request.Context())
 	s.audit(c, sess, "provider.create", p.ID, body)
 	writeJSON(c, 200, map[string]string{"id": p.ID})
@@ -477,24 +480,144 @@ func (s *Server) pluginBaseURL(ctx context.Context, pluginID string) (base strin
 	return strings.TrimSpace(pl.BaseURL), true
 }
 
-// syncProviderModels writes the plugin's declared models as rows for a provider.
-func (s *Server) syncProviderModels(ctx context.Context, p *store.Provider) error {
+// pluginModelView is one model an adapter file declares.
+type pluginModelView struct {
+	ID         string             `json:"id"`
+	UpstreamID string             `json:"upstream_id"`
+	Kind       string             `json:"kind"`
+	Caps       map[string]bool    `json:"caps,omitempty"`
+	Endpoints  []provider.Endpoint `json:"endpoints,omitempty"`
+}
+
+// handlePluginModels returns the models a plugin supports right now. It reads
+// the in-memory spec, so an adapter reload is reflected immediately without a
+// database round trip.
+func (s *Server) handlePluginModels(c *gin.Context) {
+	id := c.Param("id")
+	lp, ok := s.Registry.Get(id)
+	if !ok || lp.Spec == nil {
+		writeJSON(c, 404, map[string]string{
+			"error": "plugin is not loaded: " + id, "code": "plugin_not_loaded",
+		})
+		return
+	}
+	out := make([]pluginModelView, 0, len(lp.Spec.Models))
+	for _, m := range lp.Spec.Models {
+		v := pluginModelView{
+			ID: m.ID, UpstreamID: m.UpstreamName(), Kind: string(m.Kind),
+			Endpoints: m.Endpoints,
+		}
+		if m.Caps != nil {
+			v.Caps = map[string]bool{
+				"stream": m.Caps.Stream, "tools": m.Caps.Tools, "vision": m.Caps.Vision,
+				"audioIn": m.Caps.AudioIn, "audioOut": m.Caps.AudioOut, "json": m.Caps.JSON,
+				"reasoning": m.Caps.Reasoning,
+			}
+		}
+		out = append(out, v)
+	}
+	writeJSON(c, 200, out)
+}
+
+// handleAddProviderModels adds models from the plugin's current catalogue to a
+// provider. Adding an id that is already present is a no-op, so a retry after a
+// partial failure is safe.
+func (s *Server) handleAddProviderModels(c *gin.Context) {
+	sess := CurrentSession(c)
+	id := c.Param("id")
+	var body struct {
+		ModelIDs []string `json:"model_ids"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSON(c, 400, map[string]string{"error": "invalid body"})
+		return
+	}
+	p, err := s.Store.GetProvider(c.Request.Context(), id)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
 	lp, ok := s.Registry.Get(p.PluginID)
 	if !ok || lp.Spec == nil {
-		return nil
-	}
-	declared := make([]store.DeclaredModel, 0, len(lp.Spec.Models))
-	for _, m := range lp.Spec.Models {
-		endpoints, _ := json.Marshal(m.Endpoints)
-		caps, _ := json.Marshal(m.Caps)
-		pricing, _ := json.Marshal(m.Pricing)
-		raw, _ := json.Marshal(m)
-		declared = append(declared, store.DeclaredModel{
-			ID: m.ID, UpstreamID: m.UpstreamName(), Kind: string(m.Kind),
-			Endpoints: endpoints, Caps: caps, Pricing: pricing, Raw: raw,
+		writeJSON(c, 400, map[string]string{
+			"error": "plugin is not loaded: " + p.PluginID, "code": "plugin_not_loaded",
 		})
+		return
 	}
-	return s.Store.SyncProviderModels(ctx, p.ID, declared)
+	declared := make(map[string]provider.ModelSpec, len(lp.Spec.Models))
+	for _, m := range lp.Spec.Models {
+		declared[m.ID] = m
+	}
+	// Validate every id before writing anything: a mixed request must not leave
+	// half the models added.
+	seen := map[string]bool{}
+	var unknown []string
+	for _, raw := range body.ModelIDs {
+		mid := strings.TrimSpace(raw)
+		if mid == "" || seen[mid] {
+			continue
+		}
+		seen[mid] = true
+		if _, ok := declared[mid]; !ok {
+			unknown = append(unknown, mid)
+		}
+	}
+	if len(unknown) > 0 {
+		writeJSON(c, 400, map[string]any{
+			"error": "models not declared by plugin " + p.PluginID + ": " + strings.Join(unknown, ", "),
+			"code":  "unknown_model", "models": unknown,
+		})
+		return
+	}
+	added := 0
+	for mid := range seen {
+		m := declared[mid]
+		ok, err := s.Store.AddProviderModel(c.Request.Context(), p.ID, store.DeclaredModel{
+			ID: m.ID, UpstreamID: m.UpstreamName(), Kind: string(m.Kind),
+			Endpoints: mustJSON(m.Endpoints), Caps: mustJSON(m.Caps),
+			Pricing: mustJSON(m.Pricing), Raw: mustJSON(m),
+		})
+		if err != nil {
+			writeErr(c, err)
+			return
+		}
+		if ok {
+			added++
+		}
+	}
+	s.rebuildRouter(c.Request.Context())
+	s.audit(c, sess, "provider.model.add", p.ID, body)
+	writeJSON(c, 200, map[string]int{"added": added})
+}
+
+// handleDeleteProviderModel removes one added model from a provider. model_id
+// lives in the query string because model ids may contain slashes.
+func (s *Server) handleDeleteProviderModel(c *gin.Context) {
+	sess := CurrentSession(c)
+	id := c.Param("id")
+	modelID := strings.TrimSpace(c.Query("model_id"))
+	if modelID == "" {
+		writeJSON(c, 400, map[string]string{"error": "model_id is required"})
+		return
+	}
+	if err := s.Store.DeleteProviderModel(c.Request.Context(), id, modelID); err != nil {
+		writeErr(c, err)
+		return
+	}
+	s.rebuildRouter(c.Request.Context())
+	s.audit(c, sess, "provider.model.remove", id+"/"+modelID, nil)
+	writeJSON(c, 200, map[string]string{"ok": "true"})
+}
+
+// mustJSON marshals a spec fragment for storage. Spec values already parsed as
+// JSON, so marshalling cannot fail; an empty result becomes "null" so the
+// column always holds a valid document.
+func mustJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil || len(b) == 0 {
+		return []byte("null")
+	}
+	return b
 }
 
 // handleDeleteProvider removes a provider instance; the plugin file stays.
@@ -526,6 +649,19 @@ func (s *Server) handleProvider(c *gin.Context) {
 
 func (s *Server) handleModels(c *gin.Context) {
 	rows, err := s.Store.ListModelViews(c.Request.Context(), c.Request.URL.Query().Get("provider_id"))
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	writeJSON(c, 200, rows)
+}
+
+// handleProviderModels lists one provider's added models. It answers the same
+// shape as GET /api/models, but scoped to the resource in the path so the UI
+// fetches a drawer's models instead of the whole catalogue.
+func (s *Server) handleProviderModels(c *gin.Context) {
+	id := c.Param("id")
+	rows, err := s.Store.ListModelViews(c.Request.Context(), id)
 	if err != nil {
 		writeErr(c, err)
 		return

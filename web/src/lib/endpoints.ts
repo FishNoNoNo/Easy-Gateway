@@ -3,7 +3,7 @@
 import { request, qs } from './api'
 import type {
   ApiKey, AuditDetail, AuditEntry, Breaker, FXRate, IssuedKey, LoginResponse,
-  ModelView, Overview, Page, PlaygroundModel, Plugin, Profile, Provider, ProviderKey,
+  ModelView, Overview, Page, PlaygroundModel, Plugin, PluginModel, Profile, Provider, ProviderKey,
   RequestDetail, RequestRow, Settings, User, UserDetail,
 } from '../types/api'
 
@@ -38,6 +38,9 @@ export const api = {
 
   // plugins (adapter files discovered on disk)
   plugins: () => request<Plugin[]>('GET', '/api/plugins'),
+  // Models the plugin declares right now (from the loaded adapter, not the DB).
+  pluginModels: (pluginId: string) =>
+    request<PluginModel[]>('GET', `/api/plugins/${pluginId}/models`),
   createProvider: (p: {
     id: string
     display_name: string
@@ -48,6 +51,15 @@ export const api = {
   }) => request<{ id: string }>('POST', '/api/providers', p),
   deleteProvider: (id: string) => request<{ ok: string }>('DELETE', `/api/providers/${id}`),
 
+  // A provider's models: the operator chooses which declared models it offers.
+  addProviderModels: (providerId: string, modelIds: string[]) =>
+    request<{ added: number }>('POST', `/api/providers/${providerId}/models`, { model_ids: modelIds }),
+  removeProviderModel: (providerId: string, modelId: string) =>
+    request<{ ok: string }>(
+      'DELETE',
+      `/api/providers/${providerId}/models${qs({ model_id: modelId })}`,
+    ),
+
   // provider settings
   patchProvider: (id: string, p: Partial<Pick<Provider, 'weight' | 'priority' | 'base_url' | 'enabled'>>) =>
     request<{ ok: string }>('PATCH', `/api/providers/${id}`, p),
@@ -55,6 +67,8 @@ export const api = {
   // models
   models: (providerId?: string) =>
     request<ModelView[]>('GET', `/api/models${qs({ provider_id: providerId })}`),
+  providerModels: (providerId: string) =>
+    request<ModelView[]>('GET', `/api/providers/${providerId}/models`),
   patchModel: (
     providerId: string,
     modelId: string,

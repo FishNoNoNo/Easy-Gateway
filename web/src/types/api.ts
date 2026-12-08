@@ -119,8 +119,19 @@ export interface Plugin {
   provider_count: number
 }
 
-export interface ProviderKey {
+/**
+ * One model a plugin declares right now, read from the in-memory adapter. This
+ * is the catalogue the operator picks from; it is not the models table.
+ */
+export interface PluginModel {
   id: string
+  upstream_id: string
+  kind: string
+  caps?: Record<string, boolean>
+  endpoints?: unknown[]
+}
+
+export interface ProviderKey {  id: string
   provider_id: string
   label: string
   weight: number

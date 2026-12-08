@@ -318,44 +318,79 @@ func TestModelAliasAndVisibility(t *testing.T) {
 	}
 }
 
-// An adapter reload must not clobber operator-set alias or provider settings.
-func TestReloadKeepsOperatorSettings(t *testing.T) {
+// Adding a model that already exists must not clobber operator state: the
+// alias, the enabled switch and any price override stay as the operator left
+// them.
+func TestAddProviderModelKeepsOperatorSettings(t *testing.T) {
 	st := requireStore(t)
 	ctx := context.Background()
 	provID(t, st, ctx, "keepprov")
-	if err := st.UpsertModel(ctx, &Model{ProviderID: "keepprov", ID: "km", Kind: "chat", Enabled: true}); err != nil {
-		t.Fatal(err)
+
+	declared := DeclaredModel{
+		ID: "km", UpstreamID: "km-upstream", Kind: "chat",
+		Endpoints: []byte(`[{"format":"openai","path":"/v1/chat/completions"}]`),
 	}
+	inserted, err := st.AddProviderModel(ctx, "keepprov", declared)
+	if err != nil || !inserted {
+		t.Fatalf("first add: inserted=%v err=%v", inserted, err)
+	}
+
 	if err := st.SetModelAlias(ctx, "keepprov", "km", "public-name"); err != nil {
 		t.Fatal(err)
 	}
-	w, p := 250, 3
-	base := "https://mirror.example"
-	if err := st.UpdateProviderSettings(ctx, "keepprov", &w, &p, &base, nil); err != nil {
+	if err := st.SetModelEnabled(ctx, "keepprov", "km", false); err != nil {
 		t.Fatal(err)
 	}
 
-	// Simulate the loader re-registering the same model.
-	if err := st.UpsertProvider(ctx, &Provider{ID: "keepprov", DisplayName: "Keep", PluginID: "keepprov", Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.UpsertModel(ctx, &Model{ProviderID: "keepprov", ID: "km", Kind: "chat", Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := st.GetProvider(ctx, "keepprov")
+	// Re-adding the same declared model, e.g. after an adapter reload.
+	inserted, err = st.AddProviderModel(ctx, "keepprov", declared)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Weight != 250 || got.Priority != 3 || got.BaseURL != "https://mirror.example" {
-		t.Fatalf("provider settings were reset by reload: %+v", got)
+	if inserted {
+		t.Fatal("re-add must not insert a second row")
 	}
+
 	m, err := st.GetModel(ctx, "keepprov", "km")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if m.Alias != "public-name" {
-		t.Fatalf("alias was reset by reload: %q", m.Alias)
+		t.Fatalf("alias was reset by re-add: %q", m.Alias)
+	}
+	if m.Enabled {
+		t.Fatal("re-add must not re-enable a model the operator disabled")
+	}
+	if m.UpstreamID != "km-upstream" {
+		t.Fatalf("row shape changed on re-add: %+v", m)
+	}
+}
+
+// Deleting an added model also drops its price overrides.
+func TestDeleteProviderModelRemovesOverrides(t *testing.T) {
+	st := requireStore(t)
+	ctx := context.Background()
+	provID(t, st, ctx, "delprov")
+	if _, err := st.AddProviderModel(ctx, "delprov", DeclaredModel{ID: "dm", Kind: "chat"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutPriceOverride(ctx, &PriceOverride{
+		ProviderID: "delprov", ModelID: "dm", Pricing: []byte(`{"perRequest":1}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.DeleteProviderModel(ctx, "delprov", "dm"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetModel(ctx, "delprov", "dm"); err != ErrNotFound {
+		t.Fatalf("model should be gone, got %v", err)
+	}
+	if _, err := st.LatestPriceOverride(ctx, "delprov", "dm"); err != ErrNotFound {
+		t.Fatalf("override should be gone, got %v", err)
+	}
+	if err := st.DeleteProviderModel(ctx, "delprov", "dm"); err != ErrNotFound {
+		t.Fatalf("second delete: want ErrNotFound, got %v", err)
 	}
 }
 
