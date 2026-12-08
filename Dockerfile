@@ -16,7 +16,7 @@ COPY . .
 COPY --from=web /src/internal/ui/dist ./internal/ui/dist
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/egw ./cmd/egw
 
-FROM alpine:3.20
+FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 egw
 WORKDIR /app
 COPY --from=build /out/egw /app/egw
