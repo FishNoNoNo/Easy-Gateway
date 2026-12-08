@@ -624,11 +624,9 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
     const t0 = performance.now()
     try {
       const res = (await api.playgroundProxy('/v1/images/generations', payload)) as {
-        data?: { url?: string; b64_json?: string }[]
+        result?: string[]
       }
-      const urls = (res.data ?? [])
-        .map((d) => d.url ?? (d.b64_json ? `data:image/png;base64,${d.b64_json}` : ''))
-        .filter(Boolean)
+      const urls = res.result ?? []
       if (urls.length === 0) {
         onExchange({ path: '/v1/images/generations', request: payload, response: res, note: '响应中没有图片' })
         throw new Error('响应中没有图片')
@@ -653,7 +651,7 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
     <Card>
       <CardHeader>
         <CardTitle>图片生成</CardTitle>
-        <CardDescription>必填：提示词。结果以 url 或 b64_json 返回</CardDescription>
+        <CardDescription>必填：提示词。任务完成后结果在 result 里</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-1.5">
