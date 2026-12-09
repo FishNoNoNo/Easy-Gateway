@@ -16,8 +16,8 @@ const reserveChatAdapter = `defineProvider({
   auth: { type: 'bearer' },
   models: [{ id: 'rc-a', kind: 'chat',
     endpoints: [{ format: 'openai', path: '/v1/chat/completions' }] }],
-  hooks: ['beforeRequest', 'beforeSettle'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest', 'beforeSettle'],
+  onClientRequest(ctx) {
     ctx.reserve = { micros: 500000, reason: 'estimate' }
   },
   beforeSettle(ctx) {
@@ -57,8 +57,8 @@ const reserveFailureAdapter = `defineProvider({
   models: [{ id: 'rf-a', kind: 'chat',
     endpoints: [{ format: 'openai', path: '/v1/chat/completions' }],
     pricing: { currency: 'USD', inputPerMTok: 1 } }],
-  hooks: ['beforeRequest'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest'],
+  onClientRequest(ctx) {
     ctx.reserve = { micros: 500000, reason: 'estimate' }
   }
 })`
@@ -80,43 +80,41 @@ func TestEndToEndSyncReserveReleasedOnFailure(t *testing.T) {
 	}
 }
 
-// reserveAsyncAdapter declares a reservation on a transparent async image task.
+// reserveAsyncAdapter declares a reservation on an image task.
 const reserveAsyncAdapter = `defineProvider({
   apiVersion: 1, id: 'ra', name: 'RA', baseUrl: '{{UPSTREAM}}',
   auth: { type: 'bearer' },
   asyncDefaults: { intervalMs: 20, maxIntervalMs: 50, timeoutMs: 20000 },
   models: [{ id: 'ra-a', kind: 'image' }],
-  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll', 'afterResponse', 'beforeSettle'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream', 'beforeSettle'],
+  onClientRequest(ctx) {
     ctx.async.enabled = true
     ctx.reserve = { micros: 500000, reason: 'estimate' }
-    ctx.request.method = 'POST'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/images/generations'
-    ctx.request.body = { prompt: (ctx.body || {}).prompt }
+    ctx.body = { prompt: (ctx.body || {}).prompt }
   },
-  afterCreate(ctx) {
-    return { jobId: (ctx.response.json || {}).task_id, status: 'queued' }
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      return { method: 'GET', url: ctx.provider.baseUrl + '/v1/images/tasks/' + encodeURIComponent(ctx.async.jobId) }
+    }
+    return { method: 'POST', url: ctx.provider.baseUrl + '/v1/images/generations', body: ctx.body }
   },
-  beforePoll(ctx) {
-    ctx.request.method = 'GET'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/images/tasks/' + encodeURIComponent(ctx.async.jobId)
-  },
-  afterPoll(ctx) {
+  afterRequestUpstream(ctx) {
     const d = ctx.response.json || {}
+    if (ctx.stage === 'create') {
+      return { jobId: d.task_id, status: 'queued' }
+    }
     if (d.status === 'done') {
-      return { status: 'completed', progress: 100, urls: ['https://cdn/a.png'] }
+      return { status: 'completed', progress: 100, urls: ['https://cdn/a.png'], settle: true }
     }
     return { status: 'in_progress', progress: d.progress }
-  },
-  afterResponse(ctx) {
-    return { data: (ctx.async.urls || []).map(function (u) { return { url: u } }) }
   },
   beforeSettle(ctx) {
     return { micros: 250000, currency: 'USD' }
   }
 })`
 
-// TestEndToEndAsyncReserveTransfers: a transparent async task keeps the hold.
+// TestEndToEndAsyncReserveTransfers: an image task keeps the hold and settles
+// at its terminal state.
 func TestEndToEndAsyncReserveTransfers(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -135,8 +133,14 @@ func TestEndToEndAsyncReserveTransfers(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d %s", resp.StatusCode, body)
 	}
-	// The transparent call blocks until the job is rendered, and settlement is
-	// the last step inside the worker: poll briefly so the delta is visible.
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil || out.ID == "" {
+		t.Fatalf("create body has no task id: %s", body)
+	}
+	// The task settles in the background: poll briefly for the delta.
+	h.waitJob(t, out.ID, 5*time.Second)
 	deadline := time.Now().Add(5 * time.Second)
 	var got int64
 	for time.Now().Before(deadline) {
@@ -181,8 +185,8 @@ const reserveBigAdapter = `defineProvider({
   models: [{ id: 'rb-a', kind: 'chat',
     endpoints: [{ format: 'openai', path: '/v1/chat/completions' }],
     pricing: { currency: 'USD', inputPerMTok: 1 } }],
-  hooks: ['beforeRequest'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest'],
+  onClientRequest(ctx) {
     ctx.reserve = { micros: 1000000, reason: 'big' }
   }
 })`
@@ -195,8 +199,8 @@ const reserveEchoAdapter = `defineProvider({
   models: [{ id: 're-a', kind: 'chat',
     endpoints: [{ format: 'openai', path: '/v1/chat/completions' }],
     pricing: { currency: 'USD', inputPerMTok: 1 } }],
-  hooks: ['beforeRequest', 'beforeSettle'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest', 'beforeSettle'],
+  onClientRequest(ctx) {
     ctx.reserve = { micros: 250000, reason: 'estimate' }
   },
   beforeSettle(ctx) {
@@ -230,25 +234,25 @@ const reserveEchoAsyncAdapter = `defineProvider({
   auth: { type: 'bearer' },
   asyncDefaults: { intervalMs: 20, maxIntervalMs: 50, timeoutMs: 20000 },
   models: [{ id: 'rea-a', kind: 'video' }],
-  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll', 'beforeSettle'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream', 'beforeSettle'],
+  onClientRequest(ctx) {
     ctx.async.enabled = true
     ctx.reserve = { micros: 400000, reason: 'estimate' }
-    ctx.request.method = 'POST'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/videos'
-    ctx.request.body = { prompt: (ctx.body || {}).prompt }
+    ctx.body = { prompt: (ctx.body || {}).prompt }
   },
-  afterCreate(ctx) {
-    return { jobId: (ctx.response.json || {}).task_id, status: 'queued' }
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      return { method: 'GET', url: ctx.provider.baseUrl + '/v1/videos/' + encodeURIComponent(ctx.async.jobId) }
+    }
+    return { method: 'POST', url: ctx.provider.baseUrl + '/v1/videos', body: ctx.body }
   },
-  beforePoll(ctx) {
-    ctx.request.method = 'GET'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/videos/' + encodeURIComponent(ctx.async.jobId)
-  },
-  afterPoll(ctx) {
+  afterRequestUpstream(ctx) {
     const d = ctx.response.json || {}
+    if (ctx.stage === 'create') {
+      return { jobId: d.task_id, status: 'queued' }
+    }
     if (d.status === 'done') {
-      return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'], duration: 5 }
+      return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'], duration: 5, settle: true }
     }
     return { status: 'in_progress', progress: d.progress }
   },

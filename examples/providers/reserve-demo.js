@@ -65,20 +65,19 @@ defineProvider({
   ],
 
   hooks: [
-    'beforeRequest',
-    'afterCreate',
-    'beforePoll',
-    'afterPoll',
-    'afterResponse',
+    'onClientRequest',
+    'beforeRequestUpstream',
+    'afterRequestUpstream',
     'beforeSettle',
   ],
 
-  beforeRequest(ctx) {
+  // 客户端请求：整理 body、声明异步、写预扣。
+  onClientRequest(ctx) {
     const model = ctx.model.upstreamId;
     const body = ctx.body || {};
 
     if (model === 'demo-video') {
-      // 1) 声明这次请求是异步的：Go 之后才会跑 beforeCreate / afterCreate
+      // 1) 声明这次请求是异步的：worker 会接管第一次上游请求与后续轮询。
       ctx.async.enabled = true;
 
       // 2) 预扣：按「秒 × 单价」估一个上限。
@@ -90,57 +89,59 @@ defineProvider({
         micros: Math.round(unit * duration),
         reason: 'perSecond ' + unit + ' × ' + duration + 's',
       };
-      // 预占失败（额度不足）时 Go 直接回 402，这段代码后面的上游请求不会发出。
+      // 预占失败（额度不足）时 Go 直接回 402，上游请求不会发出。
 
-      return {
-        method: 'POST',
-        path: '/v1/videos/generations',
-        body: {
-          model: body.model,
-          duration,
-          resolution: body.resolution || '1080p',
-          ratio: body.ratio || '16:9',
-          prompt: body.prompt,
-        },
+      ctx.body = {
+        model: body.model,
+        duration,
+        resolution: body.resolution || '1080p',
+        ratio: body.ratio || '16:9',
+        prompt: body.prompt,
       };
+      return;
     }
 
     if (model === 'demo-image') {
-      // 同步请求同样能预扣。按尺寸 × 张数估：
+      // 同步上游：不声明异步，worker 一次请求拿到答案。
+      // 预扣照样生效，终态按声明价 perImage 结算，多退少补。
       const p = ctx.pricing || {};
       const per = p.perImage || {};
       const n = Number(body.n || 1);
       const size = body.size || '1k';
       const unit = per[size] || per['1k'] || 0;
       ctx.reserve = {
-        micros: Math.round(unit * n),
+        micros: Math.round(unit * n * 0 + unit * n), // 与旧写法等价：unit × n
         reason: 'perImage ' + size + ' × ' + n,
       };
     }
-
-    return undefined; // 其余情况走声明里的端点
   },
 
-  // 从创建响应里拿到上游任务 id → 返回它即声明「这是个异步任务」
-  afterCreate(ctx) {
+  // 每次打上游前：创建与轮询都在这里拼请求。
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      return { method: 'GET', path: '/v1/tasks/' + encodeURIComponent(ctx.async.jobId) };
+    }
+    return { method: 'POST', path: '/v1/videos/generations', body: ctx.body };
+  },
+
+  // 上游返回后：创建阶段取任务 id，轮询阶段映射状态。
+  afterRequestUpstream(ctx) {
     const r = ctx.response.json || {};
-    const id = (r.data && r.data[0] && r.data[0].task_id) || r.task_id;
-    if (!id) throw gw.error('upstream_no_job_id', '创建响应里没有 task_id');
-    return { jobId: id, status: 'in_progress' };
-  },
 
-  beforePoll(ctx) {
-    return { method: 'GET', path: '/v1/tasks/' + encodeURIComponent(ctx.async.jobId) };
-  },
+    if (ctx.stage === 'create') {
+      const id = (r.data && r.data[0] && r.data[0].task_id) || r.task_id;
+      if (!id) throw gw.error('upstream_no_job_id', '创建响应里没有 task_id');
+      return { jobId: id, status: 'in_progress' };
+    }
 
-  afterPoll(ctx) {
-    const d = ctx.response.json || {};
+    const d = r;
     if (d.status === 'completed') {
       return {
         status: 'completed',
         progress: 100,
         urls: (d.result && d.result.videos) || [],
         duration: d.duration,
+        settle: true,
       };
     }
     if (d.status === 'failed') {
@@ -168,19 +169,7 @@ defineProvider({
       // CNY 的「百万分之一元」：0.17 元 = 170000
       micros: Math.round(cnyPerSecond * 1e6 * duration),
       currency: 'CNY',
-    };
-  },
-
-  // 视频任务式入口：把终态折成客户端看到的对象
-  afterResponse(ctx) {
-    const a = ctx.async || {};
-    return {
-      id: a.jobId,
-      object: 'video',
-      status: a.status === 'completed' ? 'completed' : a.status,
-      progress: a.progress,
-      duration: a.duration,
-      result: a.urls || [],
+      duration,
     };
   },
 });

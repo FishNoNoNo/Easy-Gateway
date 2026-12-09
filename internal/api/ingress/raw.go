@@ -1,0 +1,137 @@
+package ingress
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/easy-gateway/easy-gateway/internal/engine"
+	"github.com/easy-gateway/easy-gateway/internal/logx"
+	"github.com/easy-gateway/easy-gateway/internal/protocol"
+	"github.com/easy-gateway/easy-gateway/internal/provider"
+)
+
+// This file owns the two routes that do not follow the canonical decode: the
+// raw escape hatch and the model catalogue helpers they need. All other
+// endpoints live in single.go (request/response) and tasks.go (image/video).
+
+// handleRaw is POST /v1/raw/{provider}/{rest}: an escape hatch for endpoints the
+// gateway does not abstract.
+func (s *Server) handleRaw(c *gin.Context) {
+	auth, ge := s.authenticate(c)
+	if ge != nil {
+		writeError(c, ge)
+		return
+	}
+	providerID := c.Param("provider")
+	rest := c.Param("rest")
+	lp, ok := s.Registry.Get(providerID)
+	if !ok {
+		writeError(c, protocol.NewError(protocol.ClassModelNotFound, "provider_not_found", providerID))
+		return
+	}
+	// Only raw models are reachable through this route.
+	allowed := false
+	for _, m := range lp.Spec.Models {
+		if m.Kind == protocol.KindRaw {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		writeError(c, protocol.NewError(protocol.ClassCapability, "raw_not_allowed",
+			"provider declares no raw model"))
+		return
+	}
+	body, _ := io.ReadAll(io.LimitReader(c.Request.Body, s.Limits.JSON))
+	req := &protocol.CanonicalRequest{
+		Model: providerID + "/" + rest, Kind: protocol.KindRaw,
+		Method: c.Request.Method, Path: c.Request.URL.Path,
+		Headers: c.Request.Header.Clone(), Query: c.Request.URL.Query(),
+	}
+	req.SetRawBody(body)
+	traceID := newTraceID()
+	res, err := s.Engine.Do(logx.WithTraceID(c.Request.Context(), traceID), engine.Request{
+		TraceID: traceID, UserID: auth.UserID, GatewayKeyID: auth.KeyID, Req: req,
+	})
+	if err != nil {
+		writeError(c, protocol.AsGateway(err, "raw_failed"))
+		return
+	}
+	c.Status(res.Status)
+	_, _ = c.Writer.Write(res.Body)
+}
+
+// writeStream flushes SSE frames as they arrive.
+func writeStream(c *gin.Context, res engine.Result) {
+	c.Header("Content-Type", "text/event-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.Header("Connection", "keep-alive")
+	c.Header("X-Accel-Buffering", "no")
+	c.Status(res.Status)
+	c.Writer.Flush()
+	for ev := range res.Stream {
+		if ev.Event != "" {
+			_, _ = fmt.Fprintf(c.Writer, "event: %s\n", ev.Event)
+		}
+		if len(ev.Data) > 0 {
+			_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", ev.Data)
+		} else {
+			_, _ = io.WriteString(c.Writer, "\n")
+		}
+		c.Writer.Flush()
+	}
+}
+
+func writeJSON(c *gin.Context, status int, v any) {
+	c.Header("Content-Type", "application/json")
+	c.Status(status)
+	_ = json.NewEncoder(c.Writer).Encode(v)
+}
+
+func writeError(c *gin.Context, ge *protocol.GatewayError) {
+	if ge == nil {
+		ge = protocol.NewError(protocol.ClassGateway, "internal", "internal error")
+	}
+	status := ge.HTTPStatus
+	if status == 0 {
+		status = protocol.DefaultHTTPStatus(ge.Class)
+	}
+	if status == 429 || ge.Class == protocol.ClassRate {
+		c.Header("Retry-After", "1")
+	}
+	writeJSON(c, status, protocol.ErrorBody{Error: protocol.ErrorDetail{
+		Message: ge.Message, Type: protocol.ErrorTypeFor(ge.Class), Code: ge.Code,
+	}})
+}
+
+func capsMap(c *provider.Caps) map[string]bool {
+	m := map[string]bool{}
+	if c.Stream {
+		m["stream"] = true
+	}
+	if c.Tools {
+		m["tools"] = true
+	}
+	if c.Vision {
+		m["vision"] = true
+	}
+	if c.AudioIn {
+		m["audioIn"] = true
+	}
+	if c.AudioOut {
+		m["audioOut"] = true
+	}
+	if c.JSON {
+		m["json"] = true
+	}
+	if c.Reasoning {
+		m["reasoning"] = true
+	}
+	return m
+}
+
+func trimSlash(s string) string { return strings.TrimPrefix(s, "/") }

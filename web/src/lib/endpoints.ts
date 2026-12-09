@@ -120,4 +120,5 @@ export const api = {
   playgroundProxy: (path: string, payload: unknown) =>
     request<unknown>('POST', '/api/playground/proxy', { path, payload }),
   video: (id: string) => request<unknown>('GET', `/api/playground/videos/${id}`),
+  imageTask: (id: string) => request<unknown>('GET', `/api/playground/images/${id}`),
 }

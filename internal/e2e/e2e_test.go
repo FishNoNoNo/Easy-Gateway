@@ -70,6 +70,7 @@ type harness struct {
 	srv       *httptest.Server
 	store     *store.Store
 	keys      *keypool.Selector
+	breaker   *retry.Breaker
 	bill      *billing.Service
 	providers *provider.Registry
 	router    *router.Router
@@ -162,20 +163,23 @@ func newHarness(t *testing.T, adapters map[string]string, upstreamURL string) *h
 	}
 	hc := &http.Client{Timeout: 10 * time.Second}
 	applier := auth.New(st, testBox, hc, discardLogger{})
+	// One breaker shared by the engine and the runner: the harness drives it
+	// directly when a test needs a half-open circuit.
+	breaker := retry.NewBreaker(retry.DefaultBreakerConfig())
 	// The callback base is fixed before the server URL exists; the handler only
 	// uses the path, so a placeholder host is enough.
 	callbackBase := "http://gateway.test"
 	runner := jobrunner.New(jobrunner.Config{
-		Store: st, Registry: reg, Keys: keys, Breaker: retry.NewBreaker(retry.DefaultBreakerConfig()),
+		Store: st, Registry: reg, Keys: keys, Breaker: breaker,
 		Billing: bill, Auth: applier, HTTP: hc, Log: log, InstanceID: "e2e", Workers: 1,
 		AllowPrivate: true, CallbackBase: callbackBase,
 		WebhookSecret: secure.NewHMAC(testMaster),
 	})
 	eng := engine.New(engine.Config{
-		Registry: reg, Router: rt, Keys: keys, Breaker: retry.NewBreaker(retry.DefaultBreakerConfig()),
+		Registry: reg, Router: rt, Keys: keys, Breaker: breaker,
 		Billing: bill, Store: st, Auth: applier, HTTP: hc, Log: log,
 		InstanceID: "e2e", MaxAttempts: 3, UpstreamTO: 5 * time.Second, ClientTO: 10 * time.Second,
-		AllowPrivate: true, Jobs: runner, CallbackBase: callbackBase,
+		AllowPrivate: true,
 	})
 	go runner.Run(context.Background())
 	isrv := &ingress.Server{
@@ -225,7 +229,8 @@ func newHarness(t *testing.T, adapters map[string]string, upstreamURL string) *h
 	}
 
 	return &harness{
-		srv: srv, store: st, keys: keys, bill: bill, providers: reg, router: rt,
+		srv: srv, store: st, keys: keys, bill: bill, breaker: breaker,
+		providers: reg, router: rt,
 		pepper: "e2e-pepper", gatewayKey: minted.Plaintext, userID: userID,
 		providerIDs: adapterProviders,
 	}
@@ -466,8 +471,8 @@ func TestEndToEndHookAdapter(t *testing.T) {
 	  models: [{ id: 'chat-z', kind: 'chat',
 	    endpoints: [{ format: 'openai', path: '/v1/chat/completions' }],
 	    pricing: { perRequest: 1 } }],
-	  hooks: ['beforeRequest'],
-	  beforeRequest(ctx) {
+	  hooks: ['beforeRequestUpstream'],
+	  beforeRequestUpstream(ctx) {
 	    const b = ctx.request.body
 	    if (b.max_tokens != null) { b.max_completion_tokens = b.max_tokens; delete b.max_tokens }
 	  }

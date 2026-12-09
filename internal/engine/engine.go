@@ -1,13 +1,13 @@
-// Package engine orchestrates a single request: routing, key selection, hook
-// execution, upstream IO, retries, and settlement. It is the only package that
-// knows the full ordering.
+// Package engine orchestrates a single synchronous client request: routing, key
+// selection, hook execution, upstream IO, retries, and settlement. Task-shaped
+// requests (image/video, anything with a job row) are owned by jobrunner; this
+// package never adopts a task.
 package engine
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,13 +15,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/easy-gateway/easy-gateway/internal/auth"
 	"github.com/easy-gateway/easy-gateway/internal/billing"
 	"github.com/easy-gateway/easy-gateway/internal/endpoint"
-	"github.com/easy-gateway/easy-gateway/internal/jobrunner"
 	"github.com/easy-gateway/easy-gateway/internal/jsengine"
 	"github.com/easy-gateway/easy-gateway/internal/keypool"
 	"github.com/easy-gateway/easy-gateway/internal/protocol"
@@ -59,19 +57,12 @@ type Config struct {
 	ClientTO     time.Duration
 	Heartbeat    time.Duration
 	AllowPrivate bool
-	// Jobs adopts async tasks the adapters declare on a normal request. Nil
-	// disables transparent async: an adapter that returns a jobId is an error.
-	Jobs Jobs
-	// CallbackBase is the public base URL callbacks are built from. Empty means
-	// the adapter is handed no ctx.async.callbackUrl.
-	CallbackBase string
 }
 
 // Engine is the request orchestrator.
 type Engine struct {
-	cfg  Config
-	rnd  *rand.Rand
-	rndM sync.Mutex
+	cfg Config
+	rnd *rand.Rand
 }
 
 // New builds an Engine.
@@ -117,10 +108,6 @@ type Request struct {
 	IdemKey      string
 	Display      string
 	DisableRetry bool
-	// AsyncJobID is the gateway job id for a task this request may create. It is
-	// generated before the upstream call so ctx.async.callbackUrl can embed it;
-	// a synchronous response simply never uses it.
-	AsyncJobID string
 }
 
 // Result is either a complete body or a stream channel.
@@ -129,18 +116,6 @@ type Result struct {
 	Header http.Header
 	Body   []byte
 	Stream <-chan protocol.StreamEvent
-	// Async is set when the adapter declared an async task on this call. The
-	// engine hands it to the job runner instead of settling.
-	Async *jobrunner.AsyncHandoff
-}
-
-// Jobs is the job runner as the engine sees it: adopt an upstream task the
-// adapter already created, wait for its terminal state, and render the final
-// client response.
-type Jobs interface {
-	Adopt(ctx context.Context, h *jobrunner.AsyncHandoff) (jobID string, ge *protocol.GatewayError)
-	Wait(ctx context.Context, jobID string) *protocol.GatewayError
-	Render(ctx context.Context, jobID string) (status int, body []byte, ge *protocol.GatewayError)
 }
 
 // Do runs the full request lifecycle. Retries all happen before the first
@@ -148,11 +123,6 @@ type Jobs interface {
 func (e *Engine) Do(ctx context.Context, req Request) (Result, error) {
 	start := e.cfg.Clock.Now()
 	req.StartedAt = start
-	// The job id is generated before any upstream call: ctx.async.callbackUrl
-	// embeds it, and adopting the task later persists the row under this id.
-	if req.AsyncJobID == "" {
-		req.AsyncJobID = jobrunner.NewID()
-	}
 	if req.Deadline.IsZero() {
 		req.Deadline = start.Add(e.cfg.ClientTO)
 	}
@@ -195,12 +165,6 @@ func (e *Engine) Do(ctx context.Context, req Request) (Result, error) {
 	if ge == nil && req.Stream && result.Stream != nil {
 		return result, nil
 	}
-	// An adapter that declared an async task hands control to the job runner.
-	// The client request stays open (transparent async) or returns immediately
-	// (task-style), depending on what Render does.
-	if ge == nil && result.Async != nil {
-		return e.adoptAsync(ctx, req, res, rec, costs, result.Async)
-	}
 
 	now := e.cfg.Clock.Now()
 	rec.LatencyMs = int(now.Sub(start).Milliseconds())
@@ -226,44 +190,6 @@ func (e *Engine) Do(ctx context.Context, req Request) (Result, error) {
 		e.maybeStoreIdempotency(ctx, req, &result, nil)
 	}
 	return result, nil
-}
-
-// adoptAsync hands an adapter-declared task to the job runner and, for a
-// transparent endpoint, blocks until it reaches a terminal state.
-func (e *Engine) adoptAsync(ctx context.Context, req Request, res *router.Resolution, rec *store.Request, costs *costState, h *jobrunner.AsyncHandoff) (Result, error) {
-	if e.cfg.Jobs == nil {
-		e.releaseHold(ctx, req, costs)
-		return Result{}, protocol.NewError(protocol.ClassCapability, "async_unsupported",
-			"adapter declared an async task but the job runner is disabled")
-	}
-	h.Reserved = costs.held
-	jobID, ge := e.cfg.Jobs.Adopt(ctx, h)
-	if ge != nil {
-		if h.Lease != nil {
-			h.Lease.Release() // the task never became a job row
-		}
-		// The hold never reached a job row, so this request still owns it.
-		e.releaseHold(ctx, req, costs)
-		return Result{}, ge
-	}
-	// The job row now carries the hold as its reservation.
-	costs.held = 0
-	// The client budget bounds the wait, not the task: a timeout returns 504
-	// while the worker keeps polling to the terminal state.
-	waitCtx := ctx
-	if !req.Deadline.IsZero() {
-		var cancel context.CancelFunc
-		waitCtx, cancel = context.WithDeadline(ctx, req.Deadline)
-		defer cancel()
-	}
-	if ge := e.cfg.Jobs.Wait(waitCtx, jobID); ge != nil {
-		return Result{}, ge
-	}
-	status, body, ge := e.cfg.Jobs.Render(ctx, jobID)
-	if ge != nil {
-		return Result{}, ge
-	}
-	return Result{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}, nil
 }
 
 // costState accumulates usage across attempts.
@@ -355,105 +281,56 @@ func (e *Engine) attemptChain(ctx context.Context, req Request, res *router.Reso
 		maxAttempts = 1
 	}
 	budget := retry.NewBudget(maxAttempts, req.Deadline)
+	walk := router.NewWalker(res, e.rnd)
 	lastErr := protocol.NewError(protocol.ClassUpstream, "no_available_target", "no available target")
 
-	for _, group := range res.Groups {
-		// Try each candidate in the group until one is healthy.
-		tried := map[string]bool{}
-		for len(tried) < len(group) {
-			cand, ok := e.pickCandidate(group, tried)
-			if !ok {
+	for {
+		// A candidate whose adapter is gone cannot serve anything; the walker
+		// burns it so the loop still terminates.
+		cand, ok := walk.Next(func(c router.Candidate) bool {
+			lp, ok := e.cfg.Registry.Get(c.PluginID)
+			return ok && lp.Spec != nil
+		})
+		if !ok {
+			break
+		}
+		lp, _ := e.cfg.Registry.Get(cand.PluginID)
+		endpoints := cand.Model.EffectiveEndpoints()
+		if len(endpoints) == 0 {
+			lastErr = protocol.NewError(protocol.ClassAdapter, "no_endpoint", "model has no endpoint and no hooks")
+			continue
+		}
+		for epIdx, ep := range endpoints {
+			if !e.cfg.Breaker.Allow(cand.ProviderID, cand.ModelID, ep.NameOrDefault()) {
+				continue
+			}
+			// Key exclusions are per endpoint: a key that failed on one
+			// endpoint may still work on a different host/protocol.
+			result, ge := e.tryTarget(ctx, req, lp, cand, ep, epIdx, map[string]bool{}, budget, rec, costs)
+			if ge == nil {
+				return result, nil
+			}
+			lastErr = ge
+			e.cfg.Breaker.Record(cand.ProviderID, cand.ModelID, ep.NameOrDefault(), false)
+			if !endpoint.Switchable(ge.Class) || !budget.CanAttempt() {
+				// Fatal for this request.
+				if ge.Class == protocol.ClassInvalidRequest || ge.Class == protocol.ClassAuth ||
+					ge.Class == protocol.ClassContent || ge.Class == protocol.ClassCapability {
+					return Result{}, ge
+				}
+				if !budget.CanAttempt() {
+					return Result{}, ge
+				}
+			}
+			// A target-scoped error means the whole target is unusable. Only the
+			// endpoint list is cut short here: another candidate in the same
+			// priority group is still worth trying.
+			if ge.Scope == protocol.ScopeTarget {
 				break
-			}
-			tried[cand.ProviderID+"/"+cand.ModelID] = true
-
-			lp, ok := e.cfg.Registry.Get(cand.PluginID)
-			if !ok || lp.Spec == nil {
-				continue
-			}
-			endpoints := effectiveEndpoints(cand.Model)
-			if len(endpoints) == 0 {
-				lastErr = protocol.NewError(protocol.ClassAdapter, "no_endpoint", "model has no endpoint and no hooks")
-				continue
-			}
-			for epIdx, ep := range endpoints {
-				if !e.cfg.Breaker.Allow(cand.ProviderID, cand.ModelID, ep.NameOrDefault()) {
-					continue
-				}
-				// Key exclusions are per endpoint: a key that failed on one
-				// endpoint may still work on a different host/protocol.
-				result, ge := e.tryTarget(ctx, req, lp, cand, ep, epIdx, map[string]bool{}, budget, rec, costs)
-				if ge == nil {
-					return result, nil
-				}
-				lastErr = ge
-				e.cfg.Breaker.Record(cand.ProviderID, cand.ModelID, ep.NameOrDefault(), false)
-				if !endpoint.Switchable(ge.Class) || !budget.CanAttempt() {
-					// Fatal for this request.
-					if ge.Class == protocol.ClassInvalidRequest || ge.Class == protocol.ClassAuth ||
-						ge.Class == protocol.ClassContent || ge.Class == protocol.ClassCapability {
-						return Result{}, ge
-					}
-					if !budget.CanAttempt() {
-						return Result{}, ge
-					}
-				}
-				// A target-scoped error means the whole target is unusable.
-				if ge.Scope == protocol.ScopeTarget {
-					break
-				}
 			}
 		}
 	}
 	return Result{}, lastErr
-}
-
-func (e *Engine) pickCandidate(group []router.Candidate, tried map[string]bool) (router.Candidate, bool) {
-	eligible := make([]router.Candidate, 0, len(group))
-	for _, c := range group {
-		if tried[c.ProviderID+"/"+c.ModelID] {
-			continue
-		}
-		if _, ok := e.cfg.Registry.Get(c.PluginID); !ok {
-			continue
-		}
-		eligible = append(eligible, c)
-	}
-	if len(eligible) == 0 {
-		return router.Candidate{}, false
-	}
-	e.rndM.Lock()
-	defer e.rndM.Unlock()
-	total := 0
-	for _, c := range eligible {
-		w := c.Weight
-		if w <= 0 {
-			continue
-		}
-		total += w
-	}
-	if total == 0 {
-		return eligible[e.rnd.Intn(len(eligible))], true
-	}
-	n := e.rnd.Intn(total)
-	for _, c := range eligible {
-		if c.Weight <= 0 {
-			continue
-		}
-		n -= c.Weight
-		if n < 0 {
-			return c, true
-		}
-	}
-	return eligible[len(eligible)-1], true
-}
-
-func effectiveEndpoints(model provider.ModelSpec) []provider.Endpoint {
-	if len(model.Endpoints) > 0 {
-		return model.Endpoints
-	}
-	// Hook-only models get a synthetic endpoint so the loop runs once.
-	return []provider.Endpoint{{Format: "openai", Path: "", Name: "hooks"}}
 }
 
 // tryTarget executes one (target, endpoint) attempt, including the key loop.
@@ -466,7 +343,7 @@ func (e *Engine) tryTarget(ctx context.Context, req Request, lp *provider.Loaded
 		spec = &overridden
 	}
 	var lastGe *protocol.GatewayError
-	totalEndpoints := len(effectiveEndpoints(cand.Model))
+	totalEndpoints := len(cand.Model.EffectiveEndpoints())
 	for {
 		if !budget.CanAttempt() {
 			if lastGe != nil {
@@ -515,23 +392,6 @@ func (e *Engine) tryTarget(ctx context.Context, req Request, lp *provider.Loaded
 
 		km := auth.KeyMaterial{ID: key.ID, Secret: key.Secret, Config: key.Config}
 		result, ge := e.tryOnce(ctx, req, lp, spec, cand, ep, km, attempt, rec, costs)
-		if ge == nil && result.Async != nil {
-			// The task outlives this request: the key lease transfers to the
-			// job and is released at its terminal state.
-			result.Async.Key = key
-			result.Async.Lease = lease
-			result.Async.ProviderID = cand.ProviderID
-			result.Async.PluginID = cand.PluginID
-			result.Async.ModelID = cand.ModelID
-			result.Async.KeyID = key.ID
-			result.Async.TraceID = req.TraceID
-			result.Async.UserID = req.UserID
-			result.Async.GatewayKeyID = req.GatewayKeyID
-			result.Async.PublicModel = cand.Name
-			result.Async.Kind = string(req.Req.Kind)
-			e.cfg.Keys.MarkSuccess(key.ID)
-			return result, nil
-		}
 		lease.Release()
 
 		if ge == nil {
@@ -672,30 +532,31 @@ func (e *Engine) tryOnce(ctx context.Context, req Request, lp *provider.LoadedPr
 	if resp.StatusCode/100 != 2 {
 		return Result{}, e.classifyStatus(ctx, sess, spec, resp, body)
 	}
-	res, hge := e.handleBuffered(ctx, sess, spec, cand, ep, resp, body, rec, costs, req.AsyncJobID)
+	res, hge := e.handleBuffered(ctx, sess, spec, cand, ep, resp, body, rec, costs)
 	// A successful response owns the hold past this function: finalize settles
-	// it, or adoptAsync hands it to the job row.
+	// it.
 	if hge == nil {
 		settled = true
 	}
 	return res, hge
 }
 
-// assemble runs request-side hooks and builds the outbound request. It also
-// returns ctx.reserve as the adapter left it.
+// assemble runs the client-side and request-side hooks and builds the outbound
+// request:
+//
+//	onClientRequest → (shaped canonical body) → beforeRequestUpstream → auth
 func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedProvider, spec *provider.Spec, cand router.Candidate, ep provider.Endpoint, km auth.KeyMaterial, attempt int) (*endpoint.UpstreamRequest, *jsengine.Session, *jsengine.ReserveDoc, *protocol.GatewayError) {
-	up, err := endpoint.BuildUpstream(req.Req, spec, cand.Model, ep)
+	base, err := endpoint.BuildUpstream(req.Req, spec, cand.Model, ep)
 	if err != nil {
 		return nil, nil, nil, protocol.AsGateway(err, "build_upstream")
 	}
-	// Header rules apply to the client's headers first.
-	up.Headers = mergeClientHeaders(up.Headers, req.Req.Headers, spec.HeaderRules)
+	base.Headers = mergeClientHeaders(base.Headers, req.Req.Headers, spec.HeaderRules)
 
 	if !usesJS(lp) {
-		if err := e.applyAuth(ctx, spec, km, up); err != nil {
+		if err := e.applyAuth(ctx, spec, km, base); err != nil {
 			return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "auth_failed", err.Error()).WithScope(protocol.ScopeProvider)
 		}
-		return up, nil, nil, nil
+		return base, nil, nil, nil
 	}
 
 	sess, err := acquireSession(ctx, lp)
@@ -703,46 +564,92 @@ func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedP
 		return nil, nil, nil, protocol.AsGateway(err, "js_pool_busy")
 	}
 	doc := e.buildCtxDoc(req, spec, cand, km, ep, attempt)
+	doc.Stage = jsengine.StageSync
 	body, _ := req.Req.Body()
 	doc.Body = body
-	// Hooks see the endpoint-converted body.
-	var converted any
-	_ = json.Unmarshal(up.Body, &converted)
-	doc.Request = jsengine.RequestDoc{
-		URL: up.URL, BaseURL: spec.BaseURL, Method: up.Method,
-		Headers: up.Headers, Query: up.Query, Body: converted,
-	}
+	doc.Request = requestDocOf(base)
 	if err := jsengine.InitSession(sess, doc); err != nil {
 		sess.Release()
 		return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_init", err.Error())
 	}
-	// Request side of the first upstream call.
-	if _, ge := jsengine.CallHook(sess, spec.BaseURL, "onRequestStart"); ge != nil {
+
+	// Client side: shape the canonical request and, if this route is a task,
+	// declare it. A sync endpoint cannot become a task; that is an adapter
+	// mistake worth surfacing.
+	if _, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookClientRequest); ge != nil {
 		sess.Release()
 		return nil, nil, nil, ge
-	}
-	if _, ge := jsengine.CallHook(sess, spec.BaseURL, "beforeRequest"); ge != nil {
-		sess.Release()
-		return nil, nil, nil, ge
-	}
-	if rb, err := jsengine.ReadCtx(sess); err == nil && rb.Async != nil && rb.Async.Enabled {
-		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "beforeCreate"); ge != nil {
-			sess.Release()
-			return nil, nil, nil, ge
-		}
 	}
 	rb, err := jsengine.ReadCtx(sess)
 	if err != nil {
 		sess.Release()
 		return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_read", err.Error())
 	}
-	up = requestFromDoc(rb.Request)
+	// An adapter that declares a task here is on the wrong route: this engine
+	// answers synchronously and has no job runner.
+	if rb.Async != nil && rb.Async.Enabled {
+		sess.Release()
+		return nil, nil, nil, protocol.NewError(protocol.ClassCapability, "async_on_sync_endpoint",
+			"onClientRequest declared a task on a synchronous endpoint; use the task route").
+			WithScope(protocol.ScopeProvider)
+	}
+	// A body returned by onClientRequest is the new canonical body. Re-derive
+	// the endpoint body from it so beforeRequestUpstream sees the converted
+	// shape, keeping any request fields the hook set directly.
+	if rb.Body != nil {
+		if shaped, err := rebuildBody(req.Req, rb.Body, spec, cand.Model, ep); err == nil {
+			doc.Request.Body = shaped
+		}
+	}
+	if rb.Request != nil {
+		doc.Request = *rb.Request
+	}
+	if err := sess.SetCtxField("request", doc.Request); err != nil {
+		sess.Release()
+		return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_request", err.Error())
+	}
+
+	// Request side: the hook sees the final outbound request skeleton.
+	if _, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookBeforeUpstream); ge != nil {
+		sess.Release()
+		return nil, nil, nil, ge
+	}
+	rb, err = jsengine.ReadCtx(sess)
+	if err != nil {
+		sess.Release()
+		return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_read", err.Error())
+	}
+	up := requestFromDoc(rb.Request)
 	// Auth templates run on the final request, after hooks.
 	if err := e.applyAuth(ctx, spec, km, up); err != nil {
 		sess.Release()
 		return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "auth_failed", err.Error()).WithScope(protocol.ScopeProvider)
 	}
 	return up, sess, rb.Reserve, nil
+}
+
+// rebuildBody converts a shaped canonical body through the endpoint rules and
+// returns the upstream body value.
+func rebuildBody(orig *protocol.CanonicalRequest, shaped any, spec *provider.Spec, model provider.ModelSpec, ep provider.Endpoint) (any, error) {
+	raw, err := json.Marshal(shaped)
+	if err != nil {
+		return nil, err
+	}
+	r2 := &protocol.CanonicalRequest{
+		Model: orig.Model, Kind: orig.Kind, Stream: orig.Stream,
+		Method: orig.Method, Path: orig.Path,
+		Headers: orig.Headers, Query: orig.Query,
+	}
+	r2.SetRawBody(raw)
+	built, err := endpoint.BuildUpstream(r2, spec, model, ep)
+	if err != nil {
+		return nil, err
+	}
+	var v any
+	if err := json.Unmarshal(built.Body, &v); err != nil {
+		return nil, err
+	}
+	return v, nil
 }
 
 func (e *Engine) applyAuth(ctx context.Context, spec *provider.Spec, km auth.KeyMaterial, up *endpoint.UpstreamRequest) error {
@@ -787,19 +694,21 @@ func (e *Engine) buildCtxDoc(req Request, spec *provider.Spec, cand router.Candi
 		},
 	}
 	// ctx.async is always present so hooks need no nil check.
-	doc.Async = &jsengine.AsyncDoc{CallbackURL: e.callbackURL(req.AsyncJobID)}
-	if cand.Model.AsyncJob != nil {
-		doc.Async.Enabled = true
-	}
+	doc.Async = &jsengine.AsyncDoc{}
 	if costs := e.pricingForDoc(cand); costs != nil {
 		doc.Pricing = costs
 	}
 	return doc
 }
 
-// callbackURL is the callback address handed to the adapter.
-func (e *Engine) callbackURL(jobID string) string {
-	return jobrunner.CallbackURL(e.cfg.CallbackBase, jobID)
+func requestDocOf(up *endpoint.UpstreamRequest) jsengine.RequestDoc {
+	var body any
+	if len(up.Body) > 0 {
+		_ = json.Unmarshal(up.Body, &body)
+	}
+	return jsengine.RequestDoc{
+		URL: up.URL, Method: up.Method, Headers: up.Headers, Query: up.Query, Body: body,
+	}
 }
 
 func (e *Engine) pricingForDoc(cand router.Candidate) map[string]any {
@@ -884,10 +793,14 @@ func acquireSession(ctx context.Context, lp *provider.LoadedProvider) (*jsengine
 	return p.Acquire(ctx, 100*time.Millisecond)
 }
 
-// handleBuffered parses a non-streaming response and runs response hooks.
-func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spec *provider.Spec, cand router.Candidate, ep provider.Endpoint, resp *http.Response, body []byte, rec *store.Request, costs *costState, asyncJobID string) (Result, *protocol.GatewayError) {
-	// Binary endpoints return bytes, not JSON: proxied verbatim, with only
-	// usage-from-headers and pricing applied.
+// handleBuffered parses a non-streaming response and runs the response-side
+// hooks:
+//
+//	afterRequestUpstream → beforeResponseClient → beforeSettle
+func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spec *provider.Spec, cand router.Candidate, ep provider.Endpoint, resp *http.Response, body []byte, rec *store.Request, costs *costState) (Result, *protocol.GatewayError) {
+	// Binary endpoints cannot be reshaped by hooks: the bytes are the answer.
+	// They are proxied verbatim, with only usage-from-headers and pricing
+	// applied, before any response-side hook runs.
 	if isBinaryResponse(cand.Model, ep, resp.Header) {
 		if sess != nil {
 			sess.Release()
@@ -912,9 +825,9 @@ func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spe
 	classified, usage, _ := endpoint.ParseResponse(ep.FormatOrDefault(), cand.Model, resp.StatusCode, resp.Header, body)
 	costs.usage.Add(usage)
 
-	// shaped marks an afterResponse body that replaces the upstream one. The
-	// body is swapped in place so every successful path below funnels through
-	// the single settle() call at the end, instead of each exit pricing itself.
+	// shaped marks a beforeResponseClient body that replaces the upstream one.
+	// The body is swapped in place so every successful path below funnels
+	// through the single settle() call at the end.
 	shaped := false
 	if sess != nil {
 		rs := &jsengine.ResponseDoc{Status: resp.StatusCode, Headers: headerMap(resp.Header), JSON: classified}
@@ -922,45 +835,29 @@ func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spe
 			sess.Release()
 			return Result{}, protocol.NewError(protocol.ClassAdapter, "ctx_response", err.Error())
 		}
-		// Upstream request cycle: afterCreate, then afterRequest. afterCreate
-		// only runs when beforeRequest declared this request async.
-		if rb, err := jsengine.ReadCtx(sess); err == nil && rb.Async != nil && rb.Async.Enabled {
-			if _, ge := jsengine.CallHook(sess, spec.BaseURL, "afterCreate"); ge != nil {
-				sess.Release()
-				return Result{}, ge
-			}
-		}
-		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "afterRequest"); ge != nil {
-			sess.Release()
-			return Result{}, ge
-		}
-		if rb, err := jsengine.ReadCtx(sess); err == nil && rb.Async != nil && rb.Async.JobID != "" {
-			snap, _ := jsengine.CaptureSnapshot(sess)
-			sess.Release()
-			return Result{
-				Status: resp.StatusCode,
-				Async: &jobrunner.AsyncHandoff{
-					JobID: asyncJobID, UpstreamJobID: rb.Async.JobID, Snapshot: snap,
-					Kind: string(cand.Model.Kind),
-				},
-			}, nil
-		}
-		// Not a task: client response side.
-		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "beforeResponse"); ge != nil {
-			sess.Release()
-			return Result{}, ge
-		}
-		clientBody, ge := jsengine.CallHook(sess, spec.BaseURL, "afterResponse")
+		// Upstream response side.
+		ret, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookAfterUpstream)
 		if ge != nil {
 			sess.Release()
 			return Result{}, ge
 		}
+		if u := jsengine.UsageOf(ret); u != nil {
+			mergeUsage(&costs.usage, u)
+		}
 		if rb, err := jsengine.ReadCtx(sess); err == nil && rb.Usage != nil {
 			mergeUsage(&costs.usage, rb.Usage)
 		}
+
+		// Client response side: the hook produces the body the client sees.
+		clientBody, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookBeforeResponse)
+		if ge != nil {
+			sess.Release()
+			return Result{}, ge
+		}
+
 		// Settlement hooks get the last word on price.
 		modelCurrency, modelRate := e.modelCurrency(cand)
-		if q, rate, err := e.runSettleHooks(ctx, sess, &costs.usage, modelCurrency, modelRate); err == nil && q != nil {
+		if q, rate, err := e.runSettleHook(ctx, sess, &costs.usage, modelCurrency, modelRate); err == nil && q != nil {
 			costs.actual = q.Micros
 			costs.settleOverride = true
 			costs.quoteFXRate = rate
@@ -1027,17 +924,18 @@ func (e *Engine) classifyStatus(ctx context.Context, sess *jsengine.Session, spe
 	var parsed any
 	_ = json.Unmarshal(body, &parsed)
 	var mapping *retry.HookMapping
-	if sess != nil && sess.Has("onError") {
+	if sess != nil && sess.Has(jsengine.HookOnError) {
 		doc := &jsengine.ResponseDoc{Status: resp.StatusCode, Headers: headerMap(resp.Header), JSON: parsed, Text: string(body)}
 		_ = sess.SetCtxField("response", doc)
-		ret, err := sess.Call("onError", map[string]any{
-			"status": resp.StatusCode, "message": string(body),
+		_ = sess.SetCtxField("error", &jsengine.ErrorDoc{
+			Status: resp.StatusCode, Code: "upstream_error", Message: string(body),
 		})
-		if err == nil && ret != nil {
+		ret, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookOnError)
+		if ge == nil {
 			mapping = parseHookMapping(ret)
 		}
 		rb, _ := jsengine.ReadCtx(sess)
-		if rb != nil && rb.Error != nil {
+		if rb != nil && rb.Error != nil && rb.Error.Code != "" && rb.Error.Code != "upstream_error" {
 			sess.Release()
 			return jsengine.HookErrorToProtocol(rb.Error)
 		}
@@ -1121,22 +1019,21 @@ func (e *Engine) settle(ctx context.Context, cand router.Candidate, costs *costS
 	}
 }
 
-// runSettleHooks runs the settlement hooks and returns the adapter quote in
-// micro-USD, with the currency-per-USD rate it was written in (1 for USD).
+// runSettleHook runs beforeSettle and returns the adapter quote in micro-USD,
+// with the currency-per-USD rate it was written in (1 for USD).
 //
 // A quote without a currency is in the model's currency, the same unit
 // ctx.pricing and ctx.reserve use.
-func (e *Engine) runSettleHooks(ctx context.Context, sess *jsengine.Session, usage *protocol.Usage, modelCurrency string, fxRate float64) (*jsengine.SettleQuote, float64, error) {
-	// afterUsage may return the usage object instead of writing ctx.usage.
-	if ret, ge := jsengine.CallHook(sess, "", "afterUsage"); ge != nil {
+func (e *Engine) runSettleHook(ctx context.Context, sess *jsengine.Session, usage *protocol.Usage, modelCurrency string, fxRate float64) (*jsengine.SettleQuote, float64, error) {
+	if sess == nil {
+		return nil, 0, nil
+	}
+	ret, ge := jsengine.CallHook(sess, "", jsengine.HookBeforeSettle)
+	if ge != nil {
 		return nil, 0, ge
-	} else if m, ok := ret.(map[string]any); ok {
-		mergeUsage(usage, m)
 	}
 	var quote *jsengine.SettleQuote
-	if ret, ge := jsengine.CallHook(sess, "", "beforeSettle"); ge != nil {
-		return nil, 0, ge
-	} else if m, ok := ret.(map[string]any); ok {
+	if m, ok := ret.(map[string]any); ok {
 		quote = jsengine.QuoteOf(m)
 	}
 	rb, err := jsengine.ReadCtx(sess)
@@ -1494,11 +1391,6 @@ func snapJSON(s *billing.Snapshot) json.RawMessage {
 	})
 	return b
 }
-
-var (
-	_ = errors.New
-	_ = sync.Once{}
-)
 
 func asFloat(v any) (float64, bool) {
 	switch n := v.(type) {

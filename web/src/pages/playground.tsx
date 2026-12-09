@@ -603,13 +603,76 @@ function ChatPanel({ model, onExchange }: { model: string; onExchange: (e: Excha
 
 // ---- image ----
 
+/** A task object, whether it came back from create or from a poll. */
+interface TaskJob {
+  id: string
+  status: string
+  progress?: number
+  duration?: number
+  /** Every artifact the task produced; the gateway resolves the final links. */
+  result?: string[]
+  error?: { code?: string; message?: string }
+}
+
+const TERMINAL = ['completed', 'failed', 'canceled', 'expired']
+
+
 function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exchange) => void }) {
   const [prompt, setPrompt] = React.useState('')
   const [fields, setFields] = React.useState<ExtraField[]>([])
   const [fieldErrors, setFieldErrors] = React.useState<string[]>([])
   const [busy, setBusy] = React.useState(false)
+  const [job, setJob] = React.useState<TaskJob | null>(null)
   const [images, setImages] = React.useState<string[]>([])
   const [elapsed, setElapsed] = React.useState(0)
+  const timer = React.useRef<ReturnType<typeof setInterval> | null>(null)
+  // When the current request started, for the elapsed label.
+  const startedAt = React.useRef(0)
+  // The create payload, shown in the preview while polling.
+  const created = React.useRef<unknown>(null)
+
+  const stop = React.useCallback(() => {
+    if (timer.current) clearInterval(timer.current)
+    timer.current = null
+  }, [])
+
+  // Stop polling on unmount.
+  React.useEffect(() => stop, [stop])
+
+  // Tick the elapsed label once a second while a generate is in flight; the
+  // polling timer only fires every 3s, which is too coarse for a clock.
+  React.useEffect(() => {
+    if (!busy) return
+    const t = setInterval(() => {
+      setElapsed(Math.round(performance.now() - startedAt.current))
+    }, 1000)
+    return () => clearInterval(t)
+  }, [busy])
+
+  async function poll(id: string) {
+    try {
+      const res = (await api.imageTask(id)) as TaskJob
+      setJob(res)
+      if (res.result && res.result.length > 0) setImages(res.result)
+      onExchange({
+        path: `/v1/images/generations/${id}`,
+        request: created.current,
+        response: res,
+        note: 'GET 轮询任务状态',
+      })
+      if (TERMINAL.includes(res.status)) {
+        stop()
+        setElapsed(Math.round(performance.now() - startedAt.current))
+        setBusy(false)
+      }
+    } catch (err) {
+      stop()
+      setBusy(false)
+      const message = err instanceof ApiError ? err.message : String(err)
+      toast.error(message)
+      onExchange({ path: `/v1/images/generations/${id}`, request: created.current, error: message })
+    }
+  }
 
   async function generate() {
     const { out: extra, errors } = collect(fields, RESERVED.image ?? [])
@@ -618,23 +681,35 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
       return
     }
     setFieldErrors([])
+    stop()
     setBusy(true)
+    setImages([])
+    setJob(null)
+    setElapsed(0)
+    startedAt.current = performance.now()
     const payload = { model, prompt, ...extra }
+    created.current = payload
     onExchange({ path: '/v1/images/generations', request: payload, response: undefined })
-    const t0 = performance.now()
     try {
-      const res = (await api.playgroundProxy('/v1/images/generations', payload)) as {
-        result?: string[]
+      const res = (await api.playgroundProxy('/v1/images/generations', payload)) as TaskJob
+      // The gateway always answers with a task: an async upstream returns an
+      // id to poll, a synchronous one comes back already completed.
+      setJob(res)
+      onExchange({ path: '/v1/images/generations', request: payload, response: res, note: '创建任务' })
+      if (TERMINAL.includes(res.status)) {
+        // Nothing to poll: this call was the whole generation.
+        if (res.result && res.result.length > 0) setImages(res.result)
+        setElapsed(Math.round(performance.now() - startedAt.current))
+        setBusy(false)
+        return
       }
-      const urls = res.result ?? []
-      if (urls.length === 0) {
-        onExchange({ path: '/v1/images/generations', request: payload, response: res, note: '响应中没有图片' })
-        throw new Error('响应中没有图片')
-      }
-      setImages(urls)
-      setElapsed(Math.round(performance.now() - t0))
-      onExchange({ path: '/v1/images/generations', request: payload, response: res })
+      if (!res.id) throw new Error('任务响应缺少 id')
+      // Poll on an interval until the task reaches a terminal status. The
+      // interval is not stopped here: it owns the rest of the request.
+      timer.current = setInterval(() => void poll(res.id), 3000)
     } catch (err) {
+      stop()
+      setBusy(false)
       const message = err instanceof ApiError ? err.message : String(err)
       toast.error(message)
       onExchange({
@@ -642,8 +717,6 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
         request: payload,
         error: message,
       })
-    } finally {
-      setBusy(false)
     }
   }
 
@@ -651,7 +724,7 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
     <Card>
       <CardHeader>
         <CardTitle>图片生成</CardTitle>
-        <CardDescription>必填：提示词。任务完成后结果在 result 里</CardDescription>
+        <CardDescription>必填：提示词。异步模型返回任务，完成后结果在 result 里</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-1.5">
@@ -677,6 +750,28 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
           </Button>
           {elapsed > 0 && <span className="text-xs text-muted-foreground">{formatDuration(elapsed)}</span>}
         </div>
+        {job && job.status !== 'completed' && (
+          <div className="space-y-2 rounded-md border p-3 text-sm">
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-xs">{job.id}</span>
+              <Badge variant={
+                job.status === 'failed' || job.status === 'expired' ? 'danger' : 'warning'
+              }>
+                {job.status}
+              </Badge>
+            </div>
+            {typeof job.progress === 'number' && (
+              <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                <div className="h-full bg-primary" style={{ width: `${job.progress}%` }} />
+              </div>
+            )}
+            {job.error && (
+              <div className="text-xs text-red-600 dark:text-red-400">
+                {job.error.code}: {job.error.message}
+              </div>
+            )}
+          </div>
+        )}
         {images.length > 0 && (
           <div className="flex flex-wrap gap-3">
             {images.map((src, i) => (
@@ -895,36 +990,27 @@ function EmbeddingPanel({ model, onExchange }: { model: string; onExchange: (e: 
 
 // ---- video ----
 
-interface VideoJob {
-  id: string
-  status: string
-  progress?: number
-  duration?: number
-  /** Every artifact the task produced; the gateway resolves the final links. */
-  result?: string[]
-  error?: { code?: string; message?: string }
-}
-
 function VideoPanel({ model, onExchange }: { model: string; onExchange: (e: Exchange) => void }) {
   const [prompt, setPrompt] = React.useState('')
   const [fields, setFields] = React.useState<ExtraField[]>([])
   const [fieldErrors, setFieldErrors] = React.useState<string[]>([])
   const [busy, setBusy] = React.useState(false)
-  const [job, setJob] = React.useState<VideoJob | null>(null)
+  const [job, setJob] = React.useState<TaskJob | null>(null)
   const timer = React.useRef<ReturnType<typeof setInterval> | null>(null)
   // The create payload, shown in the preview while polling.
   const created = React.useRef<unknown>(null)
 
-  // Stop polling on unmount.
-  React.useEffect(() => {
-    return () => {
-      if (timer.current) clearInterval(timer.current)
-    }
+  const stop = React.useCallback(() => {
+    if (timer.current) clearInterval(timer.current)
+    timer.current = null
   }, [])
+
+  // Stop polling on unmount.
+  React.useEffect(() => stop, [stop])
 
   async function poll(id: string) {
     try {
-      const res = (await api.video(id)) as VideoJob
+      const res = (await api.video(id)) as TaskJob
       setJob(res)
       onExchange({
         path: `/v1/videos/${id}`,
@@ -932,14 +1018,12 @@ function VideoPanel({ model, onExchange }: { model: string; onExchange: (e: Exch
         response: res,
         note: 'GET 轮询任务状态',
       })
-      if (['completed', 'failed', 'canceled', 'expired'].includes(res.status)) {
-        if (timer.current) clearInterval(timer.current)
-        timer.current = null
+      if (TERMINAL.includes(res.status)) {
+        stop()
         setBusy(false)
       }
     } catch (err) {
-      if (timer.current) clearInterval(timer.current)
-      timer.current = null
+      stop()
       setBusy(false)
       const message = err instanceof ApiError ? err.message : String(err)
       toast.error(message)
@@ -954,20 +1038,28 @@ function VideoPanel({ model, onExchange }: { model: string; onExchange: (e: Exch
       return
     }
     setFieldErrors([])
+    stop()
     setBusy(true)
     setJob(null)
     const payload = { model, prompt, ...extra }
     created.current = payload
     onExchange({ path: '/v1/videos', request: payload, response: undefined })
     try {
-      // Video starts a task rather than returning a body, so it goes through
-      // the gateway proxy directly.
-      const res = (await api.playgroundProxy('/v1/videos', payload)) as VideoJob
+      // The gateway always answers with a task; the upstream behind it may be
+      // synchronous or asynchronous.
+      const res = (await api.playgroundProxy('/v1/videos', payload)) as TaskJob
       setJob(res)
       onExchange({ path: '/v1/videos', request: payload, response: res })
+      if (TERMINAL.includes(res.status)) {
+        // Nothing to poll: this call was the whole generation.
+        setBusy(false)
+        return
+      }
+      if (!res.id) throw new Error('任务响应缺少 id')
       // Poll until the task reaches a terminal status.
       timer.current = setInterval(() => void poll(res.id), 3000)
     } catch (err) {
+      stop()
       const message = err instanceof ApiError ? err.message : String(err)
       toast.error(message)
       onExchange({ path: '/v1/videos', request: payload, error: message })

@@ -29,7 +29,7 @@
 
 - **标准形状直通**：OpenAI / Anthropic 等协议的供应商只需在适配器里声明端点与字段映射，
   Go 侧完成转换，不进入 JS 运行时。
-- **差异写成钩子**：协议不同时，在适配器中声明 `beforeRequest` / `afterResponse` 等钩子，
+- **差异写成钩子**：协议不同时，在适配器中声明 `onClientRequest` / `beforeRequestUpstream` 等钩子，
   由内嵌的纯 Go JS 引擎执行。
 
 新增一家供应商通常只需一个 `.js` 文件，可热加载、无需重启。
@@ -71,11 +71,11 @@ flowchart LR
   B --> C["Router<br/>公开模型 → 供应商端点"]
   C --> D{需要 JS?}
   D -- 否 --> E["Go 原生转换 / 直传"]
-  D -- 是 --> F["JS 钩子<br/>beforeRequest"]
+  D -- 是 --> F["JS 钩子<br/>onClientRequest / beforeRequestUpstream"]
   E --> G[Key 池选 Key]
   F --> G
   G --> H["上游请求<br/>重试 / 退避 / 熔断"]
-  H --> I["afterResponse / 流式处理"]
+  H --> I["afterRequestUpstream / beforeResponseClient"]
   I --> J[计费与调用记录]
   J --> A
 ```
@@ -238,6 +238,7 @@ DSN 注意事项：
 ```text
 POST /v1/chat/completions        POST /v1/responses
 POST /v1/embeddings              POST /v1/images/generations
+GET  /v1/images/generations/{id} GET  /v1/images/generations/{id}/content
 POST /v1/images/edits            POST /v1/audio/speech
 POST /v1/audio/transcriptions    POST /v1/audio/translations
 POST /v1/videos                  GET  /v1/videos/{id}
@@ -246,6 +247,9 @@ POST /v1/moderations             POST /v1/rerank
 GET  /v1/models                  GET  /v1/models/{model...}
 POST /v1/raw/{provider}/{path...}
 ```
+
+`/v1/images/generations` 与 `/v1/videos` 是同一套任务入口：适配器声明异步时返回任务对象，
+客户端用 `{id}` 查询、用 `/content` 取产物；没声明时一次请求直接返回上游响应。
 
 运维端点：
 
@@ -271,9 +275,13 @@ POST /v1/raw/{provider}/{path...}
 |---|---|
 | `anthropic.js` | 零 JS：`format: 'anthropic'`，由 Go 原生转换 |
 | `deepseek.js` | 零 JS：一个模型挂载两种协议端点 |
-| `openai.js` | 直传 + 一个 `beforeRequest` 钩子 |
-| `kling.js` | 异步任务：`afterCreate` 返回 `jobId` 声明异步，Go 接管轮询 |
-| `kling-detailed.js` | 同一上游，细分钩子，每个阶段一个函数 |
+| `openai.js` | 直传 + 一个 `beforeRequestUpstream` 钩子 |
+| `kling.js` | 任务：`afterRequestUpstream` 返回 `jobId` 转入轮询 |
+
+任务式入口（`POST /v1/videos`、`/v1/images/generations`）POST 立刻返回 `queued` 任务对象，
+第一次上游请求由 worker 发出；`afterRequestUpstream` 返回 `jobId` 就转轮询，返回终态或产物
+就当场结算。同步入口（`/v1/chat/completions` 等）仍是一次上游请求拿到答案。
+单个上游一次出片、不建任务时，worker 把上游响应原样收下，按声明价或 `beforeSettle` 结算。
 
 钩子作用于供应商级别：一旦声明，该供应商下的所有模型都会进入 JS 运行时。仅个别模型需要 JS 时，
 应拆分为独立适配器文件。

@@ -15,25 +15,24 @@ const noBaseURLAdapter = `defineProvider({
   auth: { type: 'bearer' },
   asyncDefaults: { intervalMs: 20, maxIntervalMs: 50, timeoutMs: 20000 },
   models: [{ id: 'bx-a', kind: 'video', pricing: { currency: 'USD', perSecond: 0.1 } }],
-  hooks: ['beforeRequest', 'beforeCreate', 'afterCreate', 'beforePoll', 'afterPoll'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream'],
+  onClientRequest(ctx) {
     ctx.async.enabled = true
-    ctx.request.body = { prompt: (ctx.body || {}).prompt }
-    return undefined
+    ctx.body = { prompt: (ctx.body || {}).prompt }
   },
-  beforeCreate(ctx) {
-    return { method: 'POST', path: '/v1/videos' }
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      return { method: 'GET', path: '/v1/videos/' + encodeURIComponent(ctx.async.jobId) }
+    }
+    return { method: 'POST', path: '/v1/videos', body: ctx.body }
   },
-  afterCreate(ctx) {
-    return { jobId: (ctx.response.json || {}).task_id, status: 'queued' }
-  },
-  beforePoll(ctx) {
-    return { method: 'GET', path: '/v1/videos/' + encodeURIComponent(ctx.async.jobId) }
-  },
-  afterPoll(ctx) {
+  afterRequestUpstream(ctx) {
     const d = ctx.response.json || {}
+    if (ctx.stage === 'create') {
+      return { jobId: d.task_id, status: 'queued' }
+    }
     if (d.status === 'done') {
-      return { status: 'completed', urls: ['https://cdn/v.mp4'], duration: 5 }
+      return { status: 'completed', urls: ['https://cdn/v.mp4'], duration: 5, settle: true }
     }
     return { status: 'in_progress', progress: d.progress }
   }

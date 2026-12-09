@@ -29,25 +29,25 @@ const cnyQuoteVideoAdapter = `defineProvider({
   auth: { type: 'bearer' },
   asyncDefaults: { intervalMs: 20, maxIntervalMs: 50, timeoutMs: 20000 },
   models: [{ id: 'cv-a', kind: 'video' }],
-  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll', 'beforeSettle'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream', 'beforeSettle'],
+  onClientRequest(ctx) {
     ctx.async.enabled = true
     ctx.reserve = { micros: 7 * 1000000, currency: 'CNY' }
-    ctx.request.method = 'POST'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/videos'
-    ctx.request.body = { prompt: (ctx.body || {}).prompt }
+    ctx.body = { prompt: (ctx.body || {}).prompt }
   },
-  afterCreate(ctx) {
-    return { jobId: (ctx.response.json || {}).task_id, status: 'queued' }
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      return { method: 'GET', url: ctx.provider.baseUrl + '/v1/videos/' + encodeURIComponent(ctx.async.jobId) }
+    }
+    return { method: 'POST', url: ctx.provider.baseUrl + '/v1/videos', body: ctx.body }
   },
-  beforePoll(ctx) {
-    ctx.request.method = 'GET'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/videos/' + encodeURIComponent(ctx.async.jobId)
-  },
-  afterPoll(ctx) {
+  afterRequestUpstream(ctx) {
     const d = ctx.response.json || {}
+    if (ctx.stage === 'create') {
+      return { jobId: d.task_id, status: 'queued' }
+    }
     if (d.status === 'done') {
-      return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'], duration: 5 }
+      return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'], duration: 5, settle: true }
     }
     return { status: 'in_progress', progress: d.progress }
   },

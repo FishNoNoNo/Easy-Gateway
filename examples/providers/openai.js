@@ -83,11 +83,11 @@ defineProvider({
     },
   ],
 
-  hooks: ['beforeRequest'],
+  hooks: ['beforeRequestUpstream'],
 
   // o4-mini：max_tokens 改名，并去掉推理模型不接受的采样参数。
   // 钩子是供应商级的，所以用 upstreamId 判断。
-  beforeRequest(ctx) {
+  beforeRequestUpstream(ctx) {
     if (ctx.model.upstreamId !== 'o4-mini') return
     const b = ctx.request.body
     if (b.max_tokens != null) {

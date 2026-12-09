@@ -7,21 +7,21 @@ import (
 	"testing"
 )
 
-// shapeAdapter rewrites the response body in afterResponse, so the client body
-// no longer matches the upstream Content-Length.
+// shapeAdapter rewrites the response body in beforeResponseClient, so the client body
+// no longer matches the upstream Content-Length. It uses a kind that is not a
+// task entry: this pins the engine's header handling, not the task path.
 const shapeAdapter = `defineProvider({
   apiVersion: 1, id: 'sh', name: 'SH', baseUrl: '{{UPSTREAM}}',
   auth: { type: 'bearer' },
   models: [{
-    id: 'sh-img', kind: 'image',
-    endpoints: [{ path: '/v1/images/generations' }],
+    id: 'sh-emb', kind: 'embedding',
+    endpoints: [{ path: '/v1/embeddings' }],
     pricing: { currency: 'USD' }
   }],
-  hooks: ['beforeRequest', 'afterResponse'],
-  beforeRequest(ctx) { return undefined },
-  afterResponse(ctx) {
+  hooks: ['beforeResponseClient'],
+  beforeResponseClient(ctx) {
     const r = ctx.response.json
-    return { result: r.data.map(function (d) { return d.url }) }
+    return { result: r.data.map(function (d) { return d.embedding }) }
   }
 })`
 
@@ -36,18 +36,18 @@ func TestEndToEndShapedResponseDropsContentLength(t *testing.T) {
 	defer up.Close()
 
 	h := newHarness(t, map[string]string{"sh": shapeAdapter}, up.URL)
-	resp, body := h.post(t, "/v1/images/generations", `{"model":"sh-img","prompt":"x"}`)
+	resp, body := h.post(t, "/v1/embeddings", `{"model":"sh-emb","input":"x"}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d %s", resp.StatusCode, body)
 	}
 	var out struct {
-		Result []string `json:"result"`
+		Result [][]float64 `json:"result"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		t.Fatalf("parse %v (%s)", err, body)
 	}
 	if len(out.Result) != 1 {
-		t.Fatalf("result %v, want one url", out.Result)
+		t.Fatalf("result %v, want one embedding", out.Result)
 	}
 	// The client must see a length matching what it actually received.
 	if cl := resp.Header.Get("Content-Length"); cl != "" && cl != itoa(len(body)) {

@@ -1,71 +1,98 @@
 package jobrunner
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"net/url"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/auth"
 	"github.com/easy-gateway/easy-gateway/internal/billing"
 	"github.com/easy-gateway/easy-gateway/internal/endpoint"
 	"github.com/easy-gateway/easy-gateway/internal/jsengine"
 	"github.com/easy-gateway/easy-gateway/internal/keypool"
 	"github.com/easy-gateway/easy-gateway/internal/protocol"
 	"github.com/easy-gateway/easy-gateway/internal/provider"
-	"github.com/easy-gateway/easy-gateway/internal/retry"
-	"github.com/easy-gateway/easy-gateway/internal/ssrf"
+	"github.com/easy-gateway/easy-gateway/internal/router"
 	"github.com/easy-gateway/easy-gateway/internal/store"
 )
 
-// CreateInput is one POST that starts an async task.
+// CreateInput is one POST that starts a task.
 type CreateInput struct {
 	TraceID       string
 	UserID        string
 	GatewayKeyID  string
 	PublicModel   string
 	PublicModelID int64
-	Cand          ProviderModelRef
-	Req           *protocol.CanonicalRequest
-	Display       string
+	// Resolution is the routing snapshot for the requested model. Create walks
+	// it the same way the engine does: priority groups in order, weighted within
+	// a group, every endpoint of a candidate before moving on.
+	Resolution *router.Resolution
+	Req        *protocol.CanonicalRequest
+	Display    string
 }
 
-// ProviderModelRef points at one loaded provider/model.
-type ProviderModelRef struct {
-	// Host is the provider instance id (used for keys, billing, logs).
-	Host string
-	// Plugin is the adapter file backing the provider (used to load the spec).
-	Plugin string
-	Model  string
+// CreateOutcome is what a create call produced.
+type CreateOutcome struct {
+	Job *store.AsyncJob
 }
 
-// Create creates an upstream task, reserves quota, and persists the request and
-// job rows. Order: create hooks (ctx.reserve), quota reservation, create
-// request, then insert requests + async_jobs holding the key lease. If the
-// insert fails after the upstream accepted, the reservation is refunded.
-func (r *Runner) Create(ctx context.Context, in CreateInput) (*store.AsyncJob, *protocol.GatewayError) {
+// Create answers a client's task request. It runs onClientRequest, reserves
+// quota, persists the request and job rows, and returns the queued task. The
+// first upstream call is made by the worker, never here: the client gets its
+// task without waiting for the upstream.
+func (r *Runner) Create(ctx context.Context, in CreateInput) (*CreateOutcome, *protocol.GatewayError) {
+	if in.Resolution == nil || len(in.Resolution.Groups) == 0 {
+		return nil, protocol.NewError(protocol.ClassModelNotFound, "no_target", "model has no target")
+	}
+	walk := router.NewWalker(in.Resolution, nil)
+	lastErr := protocol.NewError(protocol.ClassUpstream, "no_available_target", "no available target")
+
+	for {
+		cand, ok := walk.Next(func(c router.Candidate) bool {
+			lp, ok := r.cfg.Registry.Get(c.PluginID)
+			return ok && lp.Spec != nil
+		})
+		if !ok {
+			break
+		}
+		out, sent, ge := r.tryCreate(ctx, in, cand)
+		if ge == nil {
+			return out, nil
+		}
+		lastErr = ge
+		// Once quota was held or a request left the gateway, a second target
+		// must not create a second task.
+		if sent {
+			return nil, ge
+		}
+		if !endpoint.Switchable(ge.Class) {
+			return nil, ge
+		}
+	}
+	return nil, lastErr
+}
+
+// tryCreate runs the client side of one target: onClientRequest, reservation,
+// and the two rows. sent reports whether anything durable was created.
+func (r *Runner) tryCreate(ctx context.Context, in CreateInput, cand router.Candidate) (out *CreateOutcome, sent bool, ge *protocol.GatewayError) {
 	jobID := newID()
-	lp, ok := r.cfg.Registry.Get(in.Cand.Plugin)
+	lp, ok := r.cfg.Registry.Get(cand.PluginID)
 	if !ok {
-		return nil, protocol.NewError(protocol.ClassModelNotFound, "provider_gone", "provider not loaded")
+		return nil, false, protocol.NewError(protocol.ClassModelNotFound, "provider_gone", "provider not loaded")
 	}
-	spec := r.providerSpec(ctx, lp, in.Cand.Host)
-	model, found := findModel(spec, in.Cand.Model)
+	spec := r.providerSpec(ctx, lp, cand.ProviderID)
+	model, found := findModel(spec, cand.ModelID)
 	if !found {
-		return nil, protocol.NewError(protocol.ClassModelNotFound, "model_gone", "model not declared")
+		return nil, false, protocol.NewError(protocol.ClassModelNotFound, "model_gone", "model not declared")
 	}
+	ep := model.EffectiveEndpoints()[0]
 
 	key, lease, err := r.cfg.Keys.Acquire(ctx, keypool.SelectReq{
-		ProviderID: in.Cand.Host, ModelID: in.Cand.Model, Kind: in.Req.Kind,
+		ProviderID: cand.ProviderID, ModelID: cand.ModelID, Kind: in.Req.Kind,
 	})
 	if err != nil {
-		return nil, protocol.AsGateway(err, "key_pool_exhausted")
+		return nil, false, protocol.AsGateway(err, "key_pool_exhausted")
 	}
-	// The lease is held for the whole task lifecycle and released at terminal
-	// settlement; only a failure path releases it here.
 	releaseOnFail := true
 	defer func() {
 		if releaseOnFail {
@@ -73,214 +100,80 @@ func (r *Runner) Create(ctx context.Context, in CreateInput) (*store.AsyncJob, *
 		}
 	}()
 
-	ep := provider.Endpoint{Format: "openai", Name: "hooks"}
-	if len(model.Endpoints) > 0 {
-		ep = model.Endpoints[0]
-	}
-	up, err := endpoint.BuildUpstream(in.Req, spec, model, ep)
-	if err != nil {
-		return nil, protocol.AsGateway(err, "build_upstream")
-	}
-
-	var reserved int64
-	// reserveCurrency is what the adapter wrote in ctx.reserve.currency; empty
-	// means "the model's currency".
-	var reserveCurrency string
 	var snapshot *jsengine.Snapshot
-	callback := r.callbackURL(jobID)
-	var sess *jsengine.Session
+	var snapshotBody any
+	var reserved int64
+	var reserveCurrency string
 	if lp.HasHooks {
-		s, err := acquire(lp)
+		sess, err := acquire(lp)
 		if err != nil {
-			return nil, protocol.AsGateway(err, "js_pool_busy")
+			return nil, false, protocol.AsGateway(err, "js_pool_busy")
 		}
-		sess = s
 		defer sess.Release()
 
-		doc := &jsengine.CtxDoc{
-			TraceID: in.TraceID, Attempt: 1,
-			Kind: string(in.Req.Kind), RequestID: in.TraceID, UserID: in.UserID,
-			Provider: jsengine.ProviderDoc{ID: spec.ID, BaseURL: spec.BaseURL},
-			Model: jsengine.ModelDoc{UpstreamID: model.UpstreamName(), PublicName: model.ID,
-				Kind: string(model.Kind), BaseURL: spec.BaseURL},
-			Key: jsengine.KeyDoc{ID: key.ID, Label: key.ID, Prefix: prefixOf(key.Secret),
-				Config: key.Config, Secret: secretIf(spec, key.Secret)},
-			Request: jsengine.RequestDoc{URL: up.URL, BaseURL: spec.BaseURL, Method: up.Method,
-				Headers: up.Headers, Query: up.Query, Body: bodyOf(up.Body)},
-			Body:       bodyOf(in.Req.RawBody),
-			State:      map[string]any{},
-			Async:      &jsengine.AsyncDoc{CallbackURL: callback},
-			Pricing:    map[string]any{},
-			RawBody:    string(in.Req.RawBody),
-			RawHeaders: headerMap(in.Req.Headers),
-			Client: &jsengine.ClientDoc{
-				Method: in.Req.Method, Path: in.Req.Path,
-				Query: valueMap(in.Req.Query), Headers: headerMap(in.Req.Headers),
-			},
-		}
-		if pricing := r.pricingDoc(ctx, model); pricing != nil {
-			doc.Pricing = pricing
-		}
+		doc := r.createDoc(in, spec, model, key, jobID)
+		doc.Request = r.skeletonDoc(in, spec, model, ep)
 		if err := jsengine.InitSession(sess, doc); err != nil {
-			return nil, protocol.NewError(protocol.ClassAdapter, "ctx_init", err.Error())
+			return nil, false, protocol.NewError(protocol.ClassAdapter, "ctx_init", err.Error())
 		}
-		// Request side of the create call.
-		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "onRequestStart"); ge != nil {
-			return nil, ge
-		}
-		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "beforeRequest"); ge != nil {
-			return nil, ge
-		}
-		if rb, err := jsengine.ReadCtx(sess); err == nil && rb.Async != nil && rb.Async.Enabled {
-			if _, ge := jsengine.CallHook(sess, spec.BaseURL, "beforeCreate"); ge != nil {
-				return nil, ge
-			}
+		// Client side only. onClientRequest may reshape ctx.body, declare the
+		// task async, and set ctx.reserve.
+		if _, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookClientRequest); ge != nil {
+			return nil, false, ge
 		}
 		rb, err := jsengine.ReadCtx(sess)
 		if err != nil {
-			return nil, protocol.NewError(protocol.ClassAdapter, "ctx_read", err.Error())
+			return nil, false, protocol.NewError(protocol.ClassAdapter, "ctx_read", err.Error())
 		}
-		if rb.Request != nil && rb.Request.URL != "" {
-			up.URL = rb.Request.URL
-			up.Method = rb.Request.Method
-			up.Headers = rb.Request.Headers
-			up.Query = rb.Request.Query
-			if rb.Request.Body != nil {
-				if b, e := json.Marshal(rb.Request.Body); e == nil {
-					up.Body = b
-				}
-			}
+		if rb.Body != nil {
+			doc.Body = rb.Body
+			snapshotBody = rb.Body
+		}
+		if rb.Async != nil {
+			doc.Async = rb.Async
 		}
 		if rb.Reserve != nil {
 			reserved = rb.Reserve.Micros
 			reserveCurrency = rb.Reserve.Currency
 		}
-	}
-	// Resolve the price snapshot once: it names the model's currency, which is
-	// the unit of any bare reserve the adapter wrote and of the declarative
-	// estimate below.
-	var snap *billing.Snapshot
-	if r.cfg.Billing != nil {
-		if s, err := r.cfg.Billing.Resolve(ctx, billing.ResolveInput{
-			ProviderID: in.Cand.Host, ModelID: in.Cand.Model, SpecPricing: model.Pricing,
-		}); err == nil {
-			snap = s
-		}
-	}
-	modelCurrency, modelRate := "USD", float64(1)
-	if snap != nil {
-		modelCurrency = snap.Currency
-		if snap.PricingFXRate > 0 {
-			modelRate = snap.PricingFXRate
-		}
-	}
-	if reserved > 0 && r.cfg.Billing != nil {
-		// A reserve without a currency is in the model's currency.
-		currency := modelCurrency
-		if reserveCurrency != "" {
-			currency = reserveCurrency
-		}
-		micros, _, err := r.cfg.Billing.ToUSD(ctx, currency, reserved, modelRate)
-		if err != nil {
-			return nil, protocol.NewError(protocol.ClassAdapter, "reserve_currency", err.Error())
-		}
-		reserved = micros
-	}
-	if reserved == 0 && r.cfg.Billing != nil && snap != nil && snap.Pricing != nil {
-		// Declarative estimate: perRequest, or perSecond × requested duration.
-		body := bodyOf(in.Req.RawBody)
-		duration := 0.0
-		if m, ok := body.(map[string]any); ok {
-			if v, ok := toFloat(m["duration"]); ok {
-				duration = v
-			}
-		}
-		estimated, _ := billing.Compute(snap.Pricing, protocol.Usage{Duration: duration, Images: 1, ImageSize: ""})
-		if estimated > 0 {
-			micros, _, err := r.cfg.Billing.ToUSD(ctx, modelCurrency, estimated, modelRate)
-			if err != nil {
-				return nil, protocol.NewError(protocol.ClassAdapter, "reserve_currency", err.Error())
-			}
-			reserved = micros
-		}
-	}
-
-	// Apply auth to the final request.
-	ar := &auth.Request{URL: up.URL, Headers: up.Headers, Query: up.Query}
-	if err := r.cfg.Auth.Apply(ctx, spec, auth.KeyMaterial{ID: key.ID, Secret: key.Secret, Config: key.Config}, ar); err != nil {
-		return nil, protocol.NewError(protocol.ClassAdapter, "auth_failed", err.Error())
-	}
-	up.URL, up.Headers, up.Query = ar.URL, ar.Headers, ar.Query
-
-	if err := ssrf.CheckURL(up.URL, r.cfg.AllowPrivate); err != nil {
-		return nil, protocol.NewError(protocol.ClassAdapter, "ssrf_blocked", err.Error())
-	}
-
-	if reserved > 0 && r.cfg.Billing != nil {
-		ok, err := r.cfg.Billing.Reserve(ctx, in.UserID, in.GatewayKeyID, reserved)
-		if err != nil {
-			return nil, protocol.NewError(protocol.ClassGateway, "quota_error", err.Error())
-		}
-		if !ok {
-			return nil, protocol.NewError(protocol.ClassRate, "quota_exceeded", "quota exceeded").WithStatus(402)
-		}
-	}
-
-	req, err := http.NewRequestWithContext(ctx, orPost(up.Method), up.URL, bytes.NewReader(up.Body))
-	if err != nil {
-		r.refund(ctx, in.UserID, in.GatewayKeyID, reserved)
-		return nil, protocol.NewError(protocol.ClassAdapter, "bad_create_request", err.Error())
-	}
-	for k, v := range up.Headers {
-		req.Header.Set(k, v)
-	}
-	if req.Header.Get("Content-Type") == "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := r.cfg.HTTP.Do(req)
-	if err != nil {
-		r.refund(ctx, in.UserID, in.GatewayKeyID, reserved)
-		d := retry.Classify(0, nil, nil, err, nil)
-		return nil, d.Err
-	}
-	defer resp.Body.Close()
-	body := readAll(resp.Body)
-	if resp.StatusCode/100 != 2 {
-		r.refund(ctx, in.UserID, in.GatewayKeyID, reserved)
-		return nil, retry.Classify(resp.StatusCode, resp.Header, string(body), nil, nil).Err
-	}
-	var parsed any
-	_ = json.Unmarshal(body, &parsed)
-
-	upstreamJobID := ""
-	if sess != nil {
-		doc := &jsengine.ResponseDoc{Status: resp.StatusCode, Headers: headerMap(resp.Header), JSON: parsed}
-		_ = sess.SetCtxField("response", doc)
-		// Upstream request cycle: afterCreate, then afterRequest.
-		if rb, err := jsengine.ReadCtx(sess); err == nil && rb.Async != nil && rb.Async.Enabled {
-			if _, ge := jsengine.CallHook(sess, spec.BaseURL, "afterCreate"); ge != nil {
-				return nil, ge
-			}
-		}
-		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "afterRequest"); ge != nil {
-			r.refund(ctx, in.UserID, in.GatewayKeyID, reserved)
-			return nil, ge
-		}
-		if rb, err := jsengine.ReadCtx(sess); err == nil && rb.Async != nil {
-			upstreamJobID = rb.Async.JobID
-		}
-		// Freeze the whole ctx for the poll/content calls to restore.
 		if snap, err := jsengine.CaptureSnapshot(sess); err == nil {
 			snapshot = snap
 		}
 	}
-	if upstreamJobID == "" {
-		upstreamJobID = parseCreateJobID(model, parsed)
+	if snapshot != nil && snapshotBody != nil {
+		// The worker rebuilds the first upstream call from the snapshot, so the
+		// shaped body must travel with it.
+		snapshot.Body = snapshotBody
 	}
-	if upstreamJobID == "" {
-		r.refund(ctx, in.UserID, in.GatewayKeyID, reserved)
-		return nil, protocol.NewError(protocol.ClassUpstream, "upstream_no_job_id",
-			"create response did not contain a task id").WithScope(protocol.ScopeUpstream)
+	if snapshot == nil {
+		// No JS: the worker still needs the canonical body to build a request.
+		snapshot = &jsengine.Snapshot{
+			Kind: string(in.Req.Kind), Stage: jsengine.StageCreate,
+			RawBody: string(in.Req.RawBody), RawHeaders: headerMap(in.Req.Headers),
+			Client: &jsengine.ClientDoc{
+				Method: in.Req.Method, Path: in.Req.Path,
+				Query: valueMap(in.Req.Query), Headers: headerMap(in.Req.Headers),
+			},
+		}
+		snapshot.Body = bodyOf(in.Req.RawBody)
+	}
+
+	// A task created from a client call is async by definition; the worker
+	// sends the first upstream request.
+	snapshot.Stage = jsengine.StageCreate
+
+	micros, ge := r.convertReserve(ctx, cand, model, in.Req, reserved, reserveCurrency)
+	if ge != nil {
+		return nil, false, ge
+	}
+	if micros > 0 {
+		ok, err := r.cfg.Billing.Reserve(ctx, in.UserID, in.GatewayKeyID, micros)
+		if err != nil {
+			return nil, false, protocol.NewError(protocol.ClassGateway, "quota_error", err.Error())
+		}
+		if !ok {
+			return nil, false, protocol.NewError(protocol.ClassRate, "quota_exceeded", "quota exceeded").WithStatus(402)
+		}
 	}
 
 	now := time.Now().UTC().Truncate(time.Millisecond)
@@ -288,34 +181,131 @@ func (r *Runner) Create(ctx context.Context, in CreateInput) (*store.AsyncJob, *
 		TraceID: in.TraceID, InstanceID: r.cfg.InstanceID,
 		UserID: in.UserID, GatewayKeyID: in.GatewayKeyID,
 		PublicModel: in.PublicModel, Kind: string(in.Req.Kind),
-		ProviderID: in.Cand.Host, ModelID: in.Cand.Model, ProviderKeyID: key.ID,
-		Status: "pending", HTTPStatus: resp.StatusCode, CreatedAt: now,
-		CostMicros: reserved, BillingState: "reserve", Currency: "USD",
+		ProviderID: cand.ProviderID, ModelID: cand.ModelID, ProviderKeyID: key.ID,
+		Status: "pending", HTTPStatus: 200, CreatedAt: now,
+		CostMicros: micros, BillingState: "reserve", Currency: "USD",
 	}
 	if err := r.cfg.Store.InsertRequest(ctx, rec); err != nil {
-		r.refund(ctx, in.UserID, in.GatewayKeyID, reserved)
-		return nil, protocol.NewError(protocol.ClassGateway, "store_error", err.Error())
+		r.refund(ctx, in.UserID, in.GatewayKeyID, micros)
+		return nil, true, protocol.NewError(protocol.ClassGateway, "store_error", err.Error())
 	}
 
 	job := &store.AsyncJob{
 		ID: jobID, RequestID: rec.ID, RequestCreated: rec.CreatedAt,
-		ProviderID: in.Cand.Host, PluginID: in.Cand.Plugin,
-		ModelID: in.Cand.Model, PublicModel: in.PublicModel, ProviderKeyID: key.ID,
-		JobID: upstreamJobID, Status: string(protocol.JobQueued), ReservedMicros: reserved,
-		NextPollAt: time.Now().Add(2 * time.Second), UserID: in.UserID,
+		ProviderID: cand.ProviderID, PluginID: cand.PluginID,
+		ModelID: cand.ModelID, PublicModel: in.PublicModel, ProviderKeyID: key.ID,
+		JobID: "", Status: string(protocol.JobQueued), ReservedMicros: micros,
+		NextPollAt: time.Now(), UserID: in.UserID,
 		BillingState: "reserve", Result: []byte("{}"), Error: []byte("{}"),
 	}
-	if snapshot != nil {
-		job.CtxSnapshot, _ = json.Marshal(snapshot)
-	}
+	job.CtxSnapshot = encodeJobSnapshot(&jobSnapshot{Snapshot: snapshot, Endpoint: ep.NameOrDefault()})
 	if err := r.cfg.Store.CreateJob(ctx, job); err != nil {
-		r.refund(ctx, in.UserID, in.GatewayKeyID, reserved)
-		return nil, protocol.NewError(protocol.ClassGateway, "store_error", err.Error())
+		r.refund(ctx, in.UserID, in.GatewayKeyID, micros)
+		return nil, true, protocol.NewError(protocol.ClassGateway, "store_error", err.Error())
 	}
-
-	// The lease now belongs to the job; settleTerminal releases it.
+	// The lease belongs to the job now; settleTerminal releases it.
 	releaseOnFail = false
-	return job, nil
+	return &CreateOutcome{Job: job}, true, nil
+}
+
+// createDoc is the ctx handed to onClientRequest.
+func (r *Runner) createDoc(in CreateInput, spec *provider.Spec, model provider.ModelSpec, key *keypool.Key, jobID string) *jsengine.CtxDoc {
+	doc := &jsengine.CtxDoc{
+		TraceID: in.TraceID, Attempt: 1, Stage: jsengine.StageCreate,
+		Kind: string(in.Req.Kind), RequestID: in.TraceID, UserID: in.UserID,
+		Provider: jsengine.ProviderDoc{ID: spec.ID, BaseURL: spec.BaseURL},
+		Model: jsengine.ModelDoc{
+			UpstreamID: model.UpstreamName(), PublicName: model.ID,
+			Kind: string(model.Kind), BaseURL: spec.BaseURL,
+		},
+		Key: jsengine.KeyDoc{
+			ID: key.ID, Label: key.ID, Prefix: prefixOf(key.Secret),
+			Config: key.Config, Secret: secretIf(spec, key.Secret),
+		},
+		Body:       bodyOf(in.Req.RawBody),
+		State:      map[string]any{},
+		Pricing:    map[string]any{},
+		RawBody:    string(in.Req.RawBody),
+		RawHeaders: headerMap(in.Req.Headers),
+		Async:      &jsengine.AsyncDoc{CallbackURL: r.callbackURL(jobID)},
+		Client: &jsengine.ClientDoc{
+			Method: in.Req.Method, Path: in.Req.Path,
+			Query: valueMap(in.Req.Query), Headers: headerMap(in.Req.Headers),
+		},
+	}
+	if pricing := r.pricingDoc(context.Background(), model); pricing != nil {
+		doc.Pricing = pricing
+	}
+	return doc
+}
+
+// skeletonDoc is the default outbound request before beforeRequestUpstream.
+func (r *Runner) skeletonDoc(in CreateInput, spec *provider.Spec, model provider.ModelSpec, ep provider.Endpoint) jsengine.RequestDoc {
+	up, err := endpoint.BuildUpstream(in.Req, spec, model, ep)
+	if err != nil {
+		return jsengine.RequestDoc{BaseURL: spec.BaseURL, Method: "POST", Headers: map[string]string{}}
+	}
+	up.Headers = mergeClientHeaders(up.Headers, in.Req.Headers, spec.HeaderRules)
+	return jsengine.RequestDoc{
+		URL: up.URL, BaseURL: spec.BaseURL, Method: up.Method,
+		Headers: up.Headers, Query: up.Query, Body: bodyOf(up.Body),
+	}
+}
+
+// convertReserve folds a ctx.reserve written in the model's currency into
+// micro-USD.
+func (r *Runner) convertReserve(ctx context.Context, cand router.Candidate, model provider.ModelSpec, req *protocol.CanonicalRequest, micros int64, currency string) (int64, *protocol.GatewayError) {
+	if micros <= 0 {
+		// No adapter reservation: fall back to the declared price estimate so a
+		// task still holds quota up front.
+		if r.cfg.Billing == nil || model.Pricing == nil {
+			return 0, nil
+		}
+		snap, err := r.cfg.Billing.Resolve(ctx, billing.ResolveInput{
+			ProviderID: cand.ProviderID, ModelID: cand.ModelID, SpecPricing: model.Pricing,
+		})
+		if err != nil || snap == nil || snap.Pricing == nil {
+			return 0, nil
+		}
+		// Estimate from the request itself: a video reserves per requested second,
+		// an image per requested count.
+		var n int64 = 1
+		duration := 0.0
+		if body, err := req.Body(); err == nil {
+			if v, ok := toFloat(body["n"]); ok && v > 0 {
+				n = int64(v)
+			}
+			if v, ok := toFloat(body["duration"]); ok {
+				duration = v
+			}
+		}
+		estimated, _ := billing.Compute(snap.Pricing, protocol.Usage{Images: n, Duration: duration})
+		if estimated <= 0 {
+			return 0, nil
+		}
+		usd, _, err := r.cfg.Billing.ToUSD(ctx, snap.Currency, estimated, snap.PricingFXRate)
+		if err != nil {
+			return 0, nil
+		}
+		return usd, nil
+	}
+	if r.cfg.Billing == nil {
+		return 0, nil
+	}
+	snap, err := r.cfg.Billing.Resolve(ctx, billing.ResolveInput{
+		ProviderID: cand.ProviderID, ModelID: cand.ModelID, SpecPricing: model.Pricing,
+	})
+	if err != nil || snap == nil {
+		return 0, nil
+	}
+	if currency == "" {
+		currency = snap.Currency
+	}
+	usd, _, err := r.cfg.Billing.ToUSD(ctx, currency, micros, snap.PricingFXRate)
+	if err != nil {
+		return 0, protocol.NewError(protocol.ClassAdapter, "reserve_currency", err.Error())
+	}
+	return usd, nil
 }
 
 func (r *Runner) refund(ctx context.Context, userID, gatewayKeyID string, micros int64) {
@@ -323,19 +313,6 @@ func (r *Runner) refund(ctx context.Context, userID, gatewayKeyID string, micros
 		return
 	}
 	_ = r.cfg.Billing.Refund(ctx, userID, gatewayKeyID, micros)
-}
-
-// CallbackURL assembles a callback address; the gateway job id is the path
-// token. Adapters may append a suffix, captured as ctx.webhook.rest.
-func CallbackURL(base, jobID string) string {
-	if base == "" || jobID == "" {
-		return ""
-	}
-	return base + "/webhook/" + url.PathEscape(jobID)
-}
-
-func (r *Runner) callbackURL(jobID string) string {
-	return CallbackURL(r.cfg.CallbackBase, jobID)
 }
 
 func (r *Runner) pricingDoc(ctx context.Context, model provider.ModelSpec) map[string]any {
@@ -376,57 +353,36 @@ func parseCreateJobID(model provider.ModelSpec, parsed any) string {
 		return ""
 	}
 	if v, ok := lookup(parsed, model.AsyncJob.Create.ResultPath); ok {
-		return fmt.Sprint(v)
+		return toString(v)
 	}
 	return ""
 }
 
-func bodyOf(b []byte) any {
-	if len(b) == 0 {
-		return map[string]any{}
+// mergeClientHeaders applies headerRules.request to the client's headers and
+// fills in any the adapter did not set.
+func mergeClientHeaders(in map[string]string, client http.Header, rules *provider.HeaderRules) map[string]string {
+	if in == nil {
+		in = map[string]string{}
 	}
-	var v any
-	if json.Unmarshal(b, &v) != nil {
-		return map[string]any{}
+	if rules == nil || rules.Request == nil {
+		return in
 	}
-	return v
+	for k, v := range provider.FilterHeaders(rules.Request, headerMap(client)) {
+		if _, exists := in[k]; exists {
+			continue
+		}
+		in[k] = v
+	}
+	return in
 }
 
-func prefixOf(s string) string {
-	if len(s) <= 6 {
-		return "***"
-	}
-	return s[:6] + "…"
-}
-
-func secretIf(spec *provider.Spec, s string) string {
-	if spec.ExposeSecret {
+func toString(v any) string {
+	if s, ok := v.(string); ok {
 		return s
 	}
-	return ""
-}
-
-func orPost(m string) string {
-	if m == "" {
-		return "POST"
+	if v == nil {
+		return ""
 	}
-	return m
+	b, _ := json.Marshal(v)
+	return string(b)
 }
-
-func readAll(r interface{ Read([]byte) (int, error) }) []byte {
-	buf := make([]byte, 0, 4096)
-	tmp := make([]byte, 4096)
-	for {
-		n, err := r.Read(tmp)
-		buf = append(buf, tmp[:n]...)
-		if err != nil {
-			break
-		}
-		if len(buf) > 8<<20 {
-			break
-		}
-	}
-	return buf
-}
-
-func newID() string { return NewID() }

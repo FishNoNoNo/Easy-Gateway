@@ -162,7 +162,6 @@ func run(resetAdmin bool) error {
 		InstanceID: instanceID, MaxAttempts: cfg.MaxAttempts,
 		UpstreamTO: cfg.UpstreamTimeout, ClientTO: cfg.ClientDeadline,
 		Heartbeat: cfg.HeartbeatInterval, AllowPrivate: cfg.AllowPrivateUpstream,
-		Jobs: runner, CallbackBase: callbackBase(cfg),
 	})
 
 	// Background workers.

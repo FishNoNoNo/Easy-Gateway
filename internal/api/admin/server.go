@@ -68,6 +68,7 @@ func (s *Server) Routes(r *gin.Engine) {
 	user.POST("/playground/proxy", s.handlePlaygroundProxy)
 	user.POST("/playground/stream", s.handlePlaygroundStream)
 	user.GET("/playground/videos/:id", s.handlePlaygroundVideoGet)
+	user.GET("/playground/images/:id", s.handlePlaygroundImageGet)
 	user.GET("/models", s.handleModels)
 	user.GET("/gateway-keys", s.handleGatewayKeys)
 	user.POST("/gateway-keys", s.RequireCSRF(), s.handleCreateGatewayKey)
@@ -1412,6 +1413,11 @@ func (s *Server) handlePlaygroundStream(c *gin.Context) {
 // handlePlaygroundVideoGet proxies GET /v1/videos/:id.
 func (s *Server) handlePlaygroundVideoGet(c *gin.Context) {
 	s.proxyPlayground(c, http.MethodGet, "/v1/videos/"+url.PathEscape(c.Param("id")), nil)
+}
+
+// handlePlaygroundImageGet proxies GET /v1/images/generations/:id.
+func (s *Server) handlePlaygroundImageGet(c *gin.Context) {
+	s.proxyPlayground(c, http.MethodGet, "/v1/images/generations/"+url.PathEscape(c.Param("id")), nil)
 }
 
 // proxyPlayground calls the gateway's own /v1 surface and copies the response
