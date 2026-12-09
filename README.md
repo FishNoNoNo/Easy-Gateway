@@ -61,7 +61,7 @@
 | **可靠性** | 错误分类、指数退避、端点级熔断、幂等键、流式断流处理 |
 | **管理后台** | React 19 + shadcn/ui 内嵌 SPA：概览、游乐场、供应商、模型路由、Key 池、用户、调用记录、审计、设置 |
 | **数据库可选** | SQLite（默认，零配置）/ PostgreSQL / MySQL，共用同一套 GORM 模型 |
-| **多实例** | PostgreSQL 下通过 `LISTEN/NOTIFY` 与行级锁协调，无需 Redis |
+| **多实例** | 可选 Redis Pub/Sub 或 PostgreSQL `LISTEN/NOTIFY`，无中间件时退化为轮询 |
 
 ### 请求生命周期
 
@@ -178,6 +178,9 @@ EG_ADMIN_BOOTSTRAP_PASSWORD=my-new-password ./egw --reset-admin
 | `EG_JOB_WORKERS` | `8` | 异步任务轮询并发数（单一领取循环 + 有界并发池） |
 | `EG_RETENTION_REQUESTS_DAYS` | `90` | 调用记录保留天数 |
 | `EG_CALLBACK_BASE` | 由 `EG_LISTEN` 推导 | 异步任务回调地址前缀 |
+| `EG_NOTIFY_BACKEND` | `auto` | 跨实例变更通知：`auto` / `redis` / `postgres` / `poll` / `off` |
+| `EG_REDIS_URL` | 空 | 设置后启用 Redis Pub/Sub（可选增强，非必需） |
+| `EG_NOTIFY_POLL_INTERVAL_SECONDS` | `30` | 轮询兜底周期 |
 
 ## 数据库
 
@@ -186,7 +189,7 @@ EG_ADMIN_BOOTSTRAP_PASSWORD=my-new-password ./egw --reset-admin
 | 后端 | `EG_DB_DRIVER` | DSN 示例 | 说明 |
 |---|---|---|---|
 | **SQLite（默认）** | `sqlite`（可省略） | 留空，或 `data/gateway.db` | 零配置、单进程；适合本地开发与单机部署 |
-| **PostgreSQL 13+** | `postgres` | `postgres://egw:密码@localhost:5432/easy_gateway?sslmode=disable` | 生产推荐；多实例通过 `LISTEN/NOTIFY` 协调 |
+| **PostgreSQL 13+** | `postgres` | `postgres://egw:密码@localhost:5432/easy_gateway?sslmode=disable` | 生产推荐；多实例可用 `LISTEN/NOTIFY` 协调 |
 | **MySQL 8+** | `mysql` | `egw:密码@tcp(127.0.0.1:3306)/easy_gateway?charset=utf8mb4&parseTime=True&loc=UTC` | 通过 `SKIP LOCKED` 保证任务领取不重复 |
 
 配对规则：
@@ -207,8 +210,26 @@ DSN 注意事项：
 - **生产环境**不要使用 `root` 或数据库内置超级用户，也不要使用弱密码：请创建独立账号，
   只授予该库所需的权限。
 
-表结构由版本化迁移自动创建，切换后端无需手工迁移。SQLite 与 MySQL 下跨实例通知退化为
-30 秒轮询刷新。
+表结构由版本化迁移自动创建，切换后端无需手工迁移。
+
+### 多实例变更通知
+
+单实例部署不需要任何配置：管理后台的改动在本进程内立即生效。
+
+多实例时，一个实例修改配置、或某个上游 Key 进入冷却，其他实例需要被告知。通知分两层：
+
+- **进程内**：始终启用，事件总线直接分发，零延迟。
+- **跨实例（可选）**：按 `EG_NOTIFY_BACKEND` 选择传输层。
+
+| 模式 | 条件 | 传播延迟 |
+|---|---|---|
+| `redis` | 设置 `EG_REDIS_URL` | 即时 |
+| `postgres` | `EG_DB_DRIVER=postgres` | 即时 |
+| `poll` | 默认兜底 | 最多 30 秒 |
+| `off` | 显式关闭 | 不跨实例 |
+
+`auto`（默认）按上述顺序自动选择。Redis 是可选的加速层而非必需依赖：未配置时不会
+要求安装，连不上时会记录警告并降级到轮询，不影响启动。
 
 ## HTTP 接口
 

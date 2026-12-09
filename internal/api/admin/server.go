@@ -19,6 +19,7 @@ import (
 	"github.com/easy-gateway/easy-gateway/internal/billing"
 	"github.com/easy-gateway/easy-gateway/internal/keypool"
 	"github.com/easy-gateway/easy-gateway/internal/loader"
+	"github.com/easy-gateway/easy-gateway/internal/notify"
 	"github.com/easy-gateway/easy-gateway/internal/protocol"
 	"github.com/easy-gateway/easy-gateway/internal/provider"
 	"github.com/easy-gateway/easy-gateway/internal/retry"
@@ -40,6 +41,7 @@ type Server struct {
 	Billing    *billing.Service
 	Box        *secure.Box
 	Log        *slog.Logger
+	Bus        *notify.Bus
 	Pepper     string
 	// TestKeySecret authenticates playground calls to /v1.
 	TestKeySecret []byte
@@ -827,11 +829,13 @@ func (s *Server) handleFX(c *gin.Context) {
 
 func (s *Server) handleReload(c *gin.Context) {
 	sess := CurrentSession(c)
+	// LoadAll reloads the registry and then runs Loader.OnReload, which rebuilds
+	// the router locally. Adapter files live on this machine, so no config
+	// broadcast follows.
 	if err := s.Loader.LoadAll(c.Request.Context()); err != nil {
 		writeErr(c, err)
 		return
 	}
-	s.rebuildRouter(c.Request.Context())
 	s.audit(c, sess, "provider.reload", c.Param("id"), nil)
 	writeJSON(c, 200, map[string]string{"ok": "true"})
 }
@@ -995,6 +999,7 @@ func (s *Server) handleCreateProviderKey(c *gin.Context) {
 	}
 	if s.Keys != nil {
 		_ = s.Keys.Reload(c.Request.Context(), body.ProviderID)
+		s.Keys.AnnounceKeyChange(k.ID)
 	}
 	s.audit(c, sess, "provider_key.create", k.ID, map[string]any{"provider_id": body.ProviderID})
 	writeJSON(c, 200, map[string]string{"id": k.ID})
@@ -1050,6 +1055,7 @@ func (s *Server) handlePatchProviderKey(c *gin.Context) {
 	}
 	if s.Keys != nil {
 		_ = s.Keys.Reload(c.Request.Context(), target.ProviderID)
+		s.Keys.AnnounceKeyChange(target.ID)
 	}
 	s.audit(c, sess, "provider_key.patch", target.ID, body)
 	writeJSON(c, 200, map[string]string{"ok": "true"})
@@ -1064,6 +1070,7 @@ func (s *Server) handleResetProviderKey(c *gin.Context) {
 	}
 	if s.Keys != nil {
 		_ = s.Keys.Reload(c.Request.Context(), "")
+		s.Keys.AnnounceKeyChange(id)
 	}
 	s.audit(c, sess, "provider_key.reset", id, nil)
 	writeJSON(c, 200, map[string]string{"ok": "true"})
@@ -1078,6 +1085,7 @@ func (s *Server) handleDeleteProviderKey(c *gin.Context) {
 	}
 	if s.Keys != nil {
 		_ = s.Keys.Reload(c.Request.Context(), "")
+		s.Keys.AnnounceKeyChange(id)
 	}
 	s.audit(c, sess, "provider_key.delete", id, nil)
 	writeJSON(c, 200, map[string]string{"ok": "true"})
@@ -1582,12 +1590,18 @@ func (s *Server) handlePatchGatewayKey(c *gin.Context) {
 	writeJSON(c, 200, map[string]string{"ok": "true"})
 }
 
-// rebuildRouter refreshes the in-memory routing snapshot after a config write.
+// rebuildRouter refreshes the in-memory routing snapshot after a config write
+// and tells other instances to do the same. It must not be reached from the
+// notification handler: BuildRouter is the pure half that the handler calls,
+// which keeps a config event from re-publishing itself.
 func (s *Server) rebuildRouter(ctx context.Context) {
 	if s.Router == nil {
 		return
 	}
 	BuildRouter(ctx, s.Store, s.Registry, s.Router)
+	if s.Bus != nil {
+		s.Bus.Broadcast(ctx, notify.TopicConfig, "")
+	}
 }
 
 // BuildRouter rebuilds the routing snapshot from the store and the registry.
@@ -1600,11 +1614,7 @@ func BuildRouter(ctx context.Context, st *store.Store, reg *provider.Registry, r
 	if err != nil {
 		return
 	}
-	loaded := map[string]*provider.LoadedProvider{}
-	for id, lp := range reg.Snapshot().Providers {
-		loaded[id] = lp
-	}
-	rt.Replace(providers, models, loaded)
+	rt.Replace(providers, models, reg.Snapshot().Providers)
 }
 
 // ---- helpers ----

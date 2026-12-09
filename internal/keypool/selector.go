@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/easy-gateway/easy-gateway/internal/notify"
 	"github.com/easy-gateway/easy-gateway/internal/protocol"
 	"github.com/easy-gateway/easy-gateway/internal/secure"
 	"github.com/easy-gateway/easy-gateway/internal/store"
@@ -88,6 +89,7 @@ type Selector struct {
 	store    *store.Store
 	box      *secure.Box
 	log      *slog.Logger
+	bus      *notify.Bus
 	instance string
 	leaseTTL time.Duration
 
@@ -113,6 +115,9 @@ type Config struct {
 	InstanceID string
 	LeaseTTL   time.Duration
 	Log        *slog.Logger
+	// Bus announces key state changes to other instances. Optional: without
+	// it the local cache is still updated in place.
+	Bus *notify.Bus
 }
 
 // New creates a selector.
@@ -124,7 +129,7 @@ func New(st *store.Store, box *secure.Box, cfg Config) *Selector {
 		cfg.Log = slog.Default()
 	}
 	return &Selector{
-		store: st, box: box, log: cfg.Log, instance: cfg.InstanceID,
+		store: st, box: box, log: cfg.Log, instance: cfg.InstanceID, bus: cfg.Bus,
 		leaseTTL: cfg.LeaseTTL, cache: map[string][]*Key{}, rpm: map[string]*rpmWindow{},
 		rnd: rand.New(rand.NewSource(time.Now().UnixNano())),
 	}
@@ -363,6 +368,7 @@ func (s *Selector) Cool(ctx context.Context, keyID string, class protocol.ErrorC
 		}
 	}
 	s.setLocalCooldown(keyID, until)
+	s.announce(keyID)
 }
 
 func cooldownFor(class protocol.ErrorClass, retryAfter time.Duration, attempt int) time.Duration {
@@ -412,7 +418,6 @@ func (s *Selector) Disable(ctx context.Context, keyID, reason string) {
 		}
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for _, keys := range s.cache {
 		for _, k := range keys {
 			if k.ID == keyID {
@@ -420,6 +425,26 @@ func (s *Selector) Disable(ctx context.Context, keyID, reason string) {
 			}
 		}
 	}
+	s.mu.Unlock()
+	s.announce(keyID)
+}
+
+// AnnounceKeyChange tells other instances that a key's row changed outside the
+// request path (created, edited or deleted in the admin UI). The caller has
+// already reloaded its own cache.
+func (s *Selector) AnnounceKeyChange(keyID string) { s.announce(keyID) }
+
+// announce tells other instances that one key's state changed. The local cache
+// was already updated by the caller, so this only affects peers.
+func (s *Selector) announce(keyID string) {
+	if s.bus == nil || keyID == "" {
+		return
+	}
+	payload, err := json.Marshal(map[string]string{"key_id": keyID})
+	if err != nil {
+		return
+	}
+	s.bus.Broadcast(context.Background(), notify.TopicKeyState, string(payload))
 }
 
 // MarkSuccess clears local cooldown.

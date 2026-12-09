@@ -51,6 +51,15 @@ type Config struct {
 	FXDefaultQuote string
 
 	JobWorkers int
+
+	// NotifyBackend selects how change hints reach other instances:
+	// "auto" (Redis when a URL is set, else PostgreSQL when the database is
+	// PostgreSQL, else polling), or one of redis|postgres|poll|off.
+	NotifyBackend string
+	// RedisURL enables Redis Pub/Sub when set.
+	RedisURL string
+	// NotifyPollInterval is the fallback refresh period.
+	NotifyPollInterval time.Duration
 }
 
 // Default returns the documented defaults.
@@ -76,6 +85,8 @@ func Default() Config {
 		FXDefaultBase:      "USD",
 		FXDefaultQuote:     "CNY",
 		JobWorkers:         8,
+		NotifyBackend:      "auto",
+		NotifyPollInterval: 30 * time.Second,
 	}
 }
 
@@ -189,6 +200,17 @@ func Load() (Config, error) {
 	if v, ok := get("ADMIN_BOOTSTRAP_PASSWORD"); ok {
 		c.AdminBootstrap = v
 	}
+	if v, ok := get("NOTIFY_BACKEND"); ok {
+		c.NotifyBackend = strings.ToLower(strings.TrimSpace(v))
+	}
+	if v, ok := get("REDIS_URL"); ok {
+		c.RedisURL = strings.TrimSpace(v)
+	}
+	if v, ok := get("NOTIFY_POLL_INTERVAL_SECONDS"); ok {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			c.NotifyPollInterval = time.Duration(n) * time.Second
+		}
+	}
 
 	// Master key: EG_MASTER_KEY (base64, 32 bytes) or ./master.key (0600).
 	if v, ok := get("MASTER_KEY"); ok {
@@ -244,8 +266,37 @@ func (c *Config) Validate() error {
 	if c.RetentionDays < 1 {
 		problems = append(problems, "EG_RETENTION_REQUESTS_DAYS must be >= 1")
 	}
+	switch c.NotifyBackend {
+	case "auto", "redis", "postgres", "poll", "off":
+	default:
+		problems = append(problems, "EG_NOTIFY_BACKEND must be auto|redis|postgres|poll|off")
+	}
+	if c.NotifyBackend == "redis" && c.RedisURL == "" {
+		problems = append(problems, "EG_REDIS_URL is required when EG_NOTIFY_BACKEND=redis")
+	}
+	if c.NotifyBackend == "postgres" && c.DBDriver != "postgres" {
+		problems = append(problems, "EG_NOTIFY_BACKEND=postgres requires EG_DB_DRIVER=postgres")
+	}
 	if len(problems) > 0 {
 		return errors.New("config: " + strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// NotifyChoice reports the transport to build: "redis", "postgres", "poll" or
+// "off". It resolves "auto" against what is configured.
+func (c Config) NotifyChoice() string {
+	switch c.NotifyBackend {
+	case "", "auto":
+		switch {
+		case c.RedisURL != "":
+			return "redis"
+		case c.DBDriver == "postgres" && c.DBDSN != "":
+			return "postgres"
+		default:
+			return "poll"
+		}
+	default:
+		return c.NotifyBackend
+	}
 }

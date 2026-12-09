@@ -286,29 +286,20 @@ func (s *Store) UpdateProviderKeyState(ctx context.Context, k *ProviderKey) erro
 
 // CoolProviderKey sets a cooldown and optional error text.
 func (s *Store) CoolProviderKey(ctx context.Context, id string, until time.Time, lastErr string) error {
-	if err := s.DB.WithContext(ctx).Model(&ProviderKey{}).Where("id = ?", id).
-		Updates(map[string]any{"cooldown_until": until, "last_error": lastErr}).Error; err != nil {
-		return err
-	}
-	return s.Notify(ctx, "eg_key_state", `{"key_id":"`+id+`"}`)
+	return s.DB.WithContext(ctx).Model(&ProviderKey{}).Where("id = ?", id).
+		Updates(map[string]any{"cooldown_until": until, "last_error": lastErr}).Error
 }
 
 // DisableProviderKey disables a key.
 func (s *Store) DisableProviderKey(ctx context.Context, id, reason string) error {
-	if err := s.DB.WithContext(ctx).Model(&ProviderKey{}).Where("id = ?", id).
-		Updates(map[string]any{"status": "disabled", "last_error": reason}).Error; err != nil {
-		return err
-	}
-	return s.Notify(ctx, "eg_key_state", `{"key_id":"`+id+`"}`)
+	return s.DB.WithContext(ctx).Model(&ProviderKey{}).Where("id = ?", id).
+		Updates(map[string]any{"status": "disabled", "last_error": reason}).Error
 }
 
 // RecoverProviderKey clears cooldown and re-enables.
 func (s *Store) RecoverProviderKey(ctx context.Context, id string) error {
-	if err := s.DB.WithContext(ctx).Model(&ProviderKey{}).Where("id = ?", id).
-		Updates(map[string]any{"status": "active", "cooldown_until": nil, "last_error": ""}).Error; err != nil {
-		return err
-	}
-	return s.Notify(ctx, "eg_key_state", `{"key_id":"`+id+`"}`)
+	return s.DB.WithContext(ctx).Model(&ProviderKey{}).Where("id = ?", id).
+		Updates(map[string]any{"status": "active", "cooldown_until": nil, "last_error": ""}).Error
 }
 
 // DeleteProviderKey removes a key.
