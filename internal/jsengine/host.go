@@ -191,6 +191,9 @@ type CtxDoc struct {
 	Stream    bool   `json:"stream"`
 	RequestID string `json:"requestId"`
 	UserID    string `json:"userId,omitempty"`
+	// Stage is the one phase signal adapters get: create / sync / query /
+	// poll / content / callback / settle.
+	Stage string `json:"stage"`
 
 	Key        KeyDoc            `json:"key"`
 	Provider   ProviderDoc       `json:"provider"`
@@ -206,7 +209,7 @@ type CtxDoc struct {
 	Task     *TaskDoc       `json:"task,omitempty"`
 	Response *ResponseDoc   `json:"response,omitempty"`
 	Content  *ContentDoc    `json:"content,omitempty"`
-	Webhook  *WebhookDoc    `json:"webhook,omitempty"`
+	Webhook  *WebhookDoc    `json:"callback,omitempty"`
 	Usage    map[string]any `json:"usage,omitempty"`
 	Quote    map[string]any `json:"quote,omitempty"`
 	Reserve  *ReserveDoc    `json:"reserve,omitempty"`
@@ -291,7 +294,7 @@ type ContentDoc struct {
 	Binary      bool              `json:"binary,omitempty"`
 }
 
-// WebhookDoc is ctx.webhook, present only while onWebhook runs.
+// WebhookDoc is ctx.callback, present only while onUpstreamCallback runs.
 type WebhookDoc struct {
 	// Body is the parsed JSON body; nil when the callback was not JSON.
 	Body any `json:"body,omitempty"`
@@ -338,6 +341,10 @@ type AsyncDoc struct {
 	// result. It never reaches the client, which reads the final links from
 	// `result`.
 	NeedsContent bool `json:"needsContent,omitempty"`
+	// Settle asks Go to price the task now, even without a terminal status.
+	// A terminal status settles anyway; this is for adapters whose upstream
+	// finishes without one.
+	Settle bool `json:"settle,omitempty"`
 }
 
 // AsyncError is a poll error reported by an adapter.
@@ -384,12 +391,14 @@ type ReadBack struct {
 	Task     *TaskDoc
 	Response *ResponseDoc
 	Content  *ContentDoc
+	Webhook  *WebhookDoc
 }
 
 // Snapshot is the ctx persisted with an async job. Key.Secret and Response are
 // not part of it.
 type Snapshot struct {
 	Kind       string            `json:"kind"`
+	Stage      string            `json:"stage,omitempty"`
 	UserID     string            `json:"userId,omitempty"`
 	Body       any               `json:"body,omitempty"`
 	State      map[string]any    `json:"state,omitempty"`
@@ -398,6 +407,8 @@ type Snapshot struct {
 	RawBody    string            `json:"rawBody,omitempty"`
 	RawHeaders map[string]string `json:"rawHeaders,omitempty"`
 	Reserve    *ReserveDoc       `json:"reserve,omitempty"`
+	Usage      map[string]any    `json:"usage,omitempty"`
+	Quote      map[string]any    `json:"quote,omitempty"`
 	// Model and Provider are the readonly projections hooks read. They are
 	// persisted so a session rebuilt from this snapshot (poll, content,
 	// webhook, terminal pricing) still sees ctx.model.upstreamId and friends.
@@ -423,9 +434,10 @@ func CaptureSnapshot(s *Session) (*Snapshot, error) {
 	doc.Response = nil
 	doc.Content = nil
 	return &Snapshot{
-		Kind: doc.Kind, UserID: doc.UserID, Body: doc.Body, State: doc.State,
+		Kind: doc.Kind, Stage: doc.Stage, UserID: doc.UserID, Body: doc.Body, State: doc.State,
 		Async: doc.Async, Pricing: doc.Pricing, RawBody: doc.RawBody,
 		RawHeaders: doc.RawHeaders, Reserve: doc.Reserve, Client: doc.Client,
+		Usage: doc.Usage, Quote: doc.Quote,
 		Model: &doc.Model, Provider: &doc.Provider,
 	}, nil
 }
@@ -437,6 +449,9 @@ func ApplySnapshot(doc *CtxDoc, s *Snapshot) {
 	}
 	if s.Kind != "" {
 		doc.Kind = s.Kind
+	}
+	if s.Stage != "" {
+		doc.Stage = s.Stage
 	}
 	if s.UserID != "" {
 		doc.UserID = s.UserID
@@ -481,6 +496,7 @@ func ReadCtx(s *Session) (*ReadBack, error) {
 		Task     *TaskDoc       `json:"task"`
 		Response *ResponseDoc   `json:"response"`
 		Content  *ContentDoc    `json:"content"`
+		Webhook  *WebhookDoc    `json:"callback"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, err
@@ -490,6 +506,7 @@ func ReadCtx(s *Session) (*ReadBack, error) {
 		Quote: doc.Quote, Reserve: doc.Reserve, Async: doc.Async,
 		Error: doc.Error, Stop: doc.Stop, Client: doc.Client,
 		Task: doc.Task, Response: doc.Response, Content: doc.Content,
+		Webhook: doc.Webhook,
 	}, nil
 }
 
@@ -589,6 +606,9 @@ func ApplyAsync(a *AsyncDoc, ret any) {
 	}
 	if v, ok := m["needsContent"].(bool); ok {
 		a.NeedsContent = v
+	}
+	if v, ok := m["settle"].(bool); ok {
+		a.Settle = v
 	}
 }
 

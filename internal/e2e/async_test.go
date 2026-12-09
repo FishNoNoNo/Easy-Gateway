@@ -10,9 +10,8 @@ import (
 	"time"
 )
 
-// imageAsyncAdapter is a transparent-async image adapter: one client request,
-// the upstream returns a task id, and the gateway polls to completion on the
-// client's behalf.
+// imageAsyncAdapter is a task-style image adapter: the client gets the task
+// object at once and polls /v1/images/generations/{id} for the result.
 const imageAsyncAdapter = `defineProvider({
   apiVersion: 1, id: 'img', name: 'Img', baseUrl: '{{UPSTREAM}}',
   auth: { type: 'bearer' },
@@ -21,36 +20,28 @@ const imageAsyncAdapter = `defineProvider({
     id: 'img-a', kind: 'image',
     pricing: { currency: 'USD', perImage: { default: 0.5 } },
   }],
-  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll',
-          'afterResponse', 'beforeSettle'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream', 'beforeSettle'],
+  onClientRequest(ctx) {
     const b = ctx.body || {}
     ctx.async.enabled = true
-    ctx.request.method = 'POST'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/images/generations'
-    ctx.request.body = { prompt: b.prompt, n: Number(b.n || 1) }
-    return undefined
+    ctx.body = { prompt: b.prompt, n: Number(b.n || 1) }
   },
-  afterCreate(ctx) {
-    const r = ctx.response.json || {}
-    if (!r.task_id) throw gw.error('upstream_no_job_id', 'no task_id')
-    return { jobId: r.task_id, status: 'queued' }
-  },
-  beforePoll(ctx) {
-    ctx.request.method = 'GET'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/images/tasks/' + encodeURIComponent(ctx.async.jobId)
-    return undefined
-  },
-  afterPoll(ctx) {
-    const d = ctx.response.json || {}
-    if (d.status === 'done') {
-      return { status: 'completed', progress: 100, urls: d.urls, size: d.size }
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      return { method: 'GET', url: ctx.provider.baseUrl + '/v1/images/tasks/' + encodeURIComponent(ctx.async.jobId) }
     }
-    return { status: 'in_progress', progress: d.progress }
+    return { method: 'POST', url: ctx.provider.baseUrl + '/v1/images/generations', body: ctx.body }
   },
-  afterResponse(ctx) {
-    const a = ctx.async || {}
-    return { created: 1, data: (a.urls || []).map(function (u, i) { return { url: u, index: i } }) }
+  afterRequestUpstream(ctx) {
+    const r = ctx.response.json || {}
+    if (ctx.stage === 'create') {
+      if (!r.task_id) throw gw.error('upstream_no_job_id', 'no task_id')
+      return { jobId: r.task_id, status: 'queued' }
+    }
+    if (r.status === 'done') {
+      return { status: 'completed', progress: 100, urls: r.urls, size: r.size, settle: true }
+    }
+    return { status: 'in_progress', progress: r.progress }
   },
   beforeSettle(ctx) {
     const a = ctx.async || {}
@@ -60,7 +51,7 @@ const imageAsyncAdapter = `defineProvider({
   }
 })`
 
-func TestEndToEndImageTransparentAsync(t *testing.T) {
+func TestEndToEndImageTaskStyle(t *testing.T) {
 	var creates, polls atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -91,32 +82,66 @@ func TestEndToEndImageTransparentAsync(t *testing.T) {
 		t.Fatalf("status %d body %s", resp.StatusCode, body)
 	}
 	var out struct {
-		Data []struct {
-			URL string `json:"url"`
-		} `json:"data"`
+		ID     string `json:"id"`
+		Object string `json:"object"`
+		Status string `json:"status"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Data) != 2 || out.Data[0].URL != "https://cdn/a.png" {
-		t.Fatalf("unexpected body %s", body)
+	if out.ID == "" || out.Status != "queued" {
+		t.Fatalf("create did not answer with a task: %s", body)
+	}
+	if out.Object != "image" {
+		t.Fatalf("object %q, want image: %s", out.Object, body)
+	}
+	// The first upstream call is the worker's, so give it a moment to land.
+	createdDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(createdDeadline) && creates.Load() == 0 {
+		time.Sleep(20 * time.Millisecond)
 	}
 	if creates.Load() != 1 {
 		t.Fatalf("create sent %d times, want 1", creates.Load())
+	}
+
+	// The worker polls in the background; the client reads the row.
+	h.waitJob(t, out.ID, 5*time.Second)
+	resp, body = h.get(t, "/v1/images/generations/"+out.ID)
+	if resp.StatusCode != 200 {
+		t.Fatalf("task read %d %s", resp.StatusCode, body)
+	}
+	var polled struct {
+		Status string   `json:"status"`
+		Result []string `json:"result"`
+	}
+	if err := json.Unmarshal(body, &polled); err != nil {
+		t.Fatal(err)
+	}
+	if polled.Status != "completed" {
+		t.Fatalf("status %q, want completed: %s", polled.Status, body)
+	}
+	if len(polled.Result) != 2 || polled.Result[0] != "https://cdn/a.png" {
+		t.Fatalf("unexpected result %s", body)
 	}
 	if polls.Load() < 2 {
 		t.Fatalf("polled %d times, want >=2", polls.Load())
 	}
 	// beforeSettle returned 0.5 USD per image × 2 = 1 USD.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if h.usedMicros(t) == 1_000_000 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if got := h.usedMicros(t); got != 1_000_000 {
 		t.Fatalf("charged %d micro-USD, want 1000000", got)
 	}
-	rows := h.requestRows(t)
-	if len(rows) != 1 {
-		t.Fatalf("request rows %d, want 1", len(rows))
-	}
-	if rows[0].Status != "success" {
-		t.Fatalf("request row not closed: %+v", rows[0])
+	// Settlement and the row update are the worker's last two steps, so the
+	// row lags the terminal status by a moment.
+	row := waitSettledRow(t, h)
+	if row.Status != "success" {
+		t.Fatalf("request row not closed: %+v", row)
 	}
 }
 
@@ -129,27 +154,24 @@ const videoTaskAdapter = `defineProvider({
     id: 'vid-a', kind: 'video',
     pricing: { currency: 'USD', perSecond: 0.1 },
   }],
-  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream'],
+  onClientRequest(ctx) {
     ctx.async.enabled = true
-    ctx.request.method = 'POST'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/videos/text2video'
-    ctx.request.body = { prompt: (ctx.body || {}).prompt }
-    return undefined
+    ctx.body = { prompt: (ctx.body || {}).prompt }
   },
-  afterCreate(ctx) {
-    const r = ctx.response.json || {}
-    return { jobId: r.task_id, status: 'queued' }
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      return { method: 'GET', url: ctx.provider.baseUrl + '/v1/videos/text2video/' + encodeURIComponent(ctx.async.jobId) }
+    }
+    return { method: 'POST', url: ctx.provider.baseUrl + '/v1/videos/text2video', body: ctx.body }
   },
-  beforePoll(ctx) {
-    ctx.request.method = 'GET'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/videos/text2video/' + encodeURIComponent(ctx.async.jobId)
-    return undefined
-  },
-  afterPoll(ctx) {
+  afterRequestUpstream(ctx) {
     const d = ctx.response.json || {}
+    if (ctx.stage === 'create') {
+      return { jobId: d.task_id, status: 'queued' }
+    }
     if (d.status === 'done') {
-      return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'], duration: 5 }
+      return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'], duration: 5, settle: true }
     }
     return { status: 'in_progress', progress: d.progress }
   }
@@ -237,30 +259,27 @@ const needsContentAdapter = `defineProvider({
   auth: { type: 'bearer' },
   asyncDefaults: { intervalMs: 20, maxIntervalMs: 50, timeoutMs: 20000 },
   models: [{ id: 'nc-a', kind: 'video', pricing: { currency: 'USD', perSecond: 0.1 } }],
-  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll', 'beforeContent'],
-  beforeRequest(ctx) {
-    ctx.async.enabled = true
-    ctx.request.method = 'POST'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/videos'
-    return undefined
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream', 'beforeResponseClient'],
+  onClientRequest(ctx) { ctx.async.enabled = true },
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      return { method: 'GET', url: ctx.provider.baseUrl + '/v1/videos/' + encodeURIComponent(ctx.async.jobId) }
+    }
+    return { method: 'POST', url: ctx.provider.baseUrl + '/v1/videos', body: ctx.body }
   },
-  afterCreate(ctx) {
-    return { jobId: (ctx.response.json || {}).task_id, status: 'queued' }
-  },
-  beforePoll(ctx) {
-    ctx.request.method = 'GET'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/videos/' + encodeURIComponent(ctx.async.jobId)
-    return undefined
-  },
-  afterPoll(ctx) {
+  afterRequestUpstream(ctx) {
     const d = ctx.response.json || {}
+    if (ctx.stage === 'create') {
+      return { jobId: d.task_id, status: 'queued' }
+    }
     if (d.status === 'done') {
       // The upstream link is only a handle; the content stage signs the real one.
-      return { status: 'completed', urls: ['https://cdn/raw-' + d.id], needsContent: true }
+      return { status: 'completed', urls: ['https://cdn/raw-' + d.id], needsContent: true, settle: true }
     }
     return { status: 'in_progress' }
   },
-  beforeContent(ctx) {
+  beforeResponseClient(ctx) {
+    if (ctx.stage !== 'content') return undefined
     return { url: 'https://cdn/signed.mp4?token=abc', contentType: 'video/mp4' }
   }
 })`
@@ -340,30 +359,28 @@ const clientAwareAdapter = `defineProvider({
   auth: { type: 'bearer' },
   asyncDefaults: { intervalMs: 20, maxIntervalMs: 50, timeoutMs: 20000 },
   models: [{ id: 'ca-a', kind: 'video', pricing: { currency: 'USD', perSecond: 0.1 } }],
-  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll', 'afterResponse'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream', 'beforeResponseClient'],
+  onClientRequest(ctx) {
     ctx.async.enabled = true
-    ctx.request.method = 'POST'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/videos'
-    ctx.request.body = { prompt: (ctx.body || {}).prompt }
-    return undefined
+    ctx.body = { prompt: (ctx.body || {}).prompt }
   },
-  afterCreate(ctx) {
-    return { jobId: (ctx.response.json || {}).task_id, status: 'queued' }
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      return { method: 'GET', url: ctx.provider.baseUrl + '/v1/videos/' + encodeURIComponent(ctx.async.jobId) }
+    }
+    return { method: 'POST', url: ctx.provider.baseUrl + '/v1/videos', body: ctx.body }
   },
-  beforePoll(ctx) {
-    ctx.request.method = 'GET'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/videos/' + encodeURIComponent(ctx.async.jobId)
-    return undefined
-  },
-  afterPoll(ctx) {
+  afterRequestUpstream(ctx) {
     const d = ctx.response.json || {}
+    if (ctx.stage === 'create') {
+      return { jobId: d.task_id, status: 'queued' }
+    }
     if (d.status === 'done') {
-      return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'], duration: 5 }
+      return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'], duration: 5, settle: true }
     }
     return { status: 'in_progress', progress: d.progress }
   },
-  afterResponse(ctx) {
+  beforeResponseClient(ctx) {
     const c = ctx.client || {}
     const t = ctx.task || {}
     if (c.method === 'GET') {
@@ -454,27 +471,23 @@ const plainAsyncAdapter = `defineProvider({
   auth: { type: 'bearer' },
   asyncDefaults: { intervalMs: 20, maxIntervalMs: 50, timeoutMs: 20000 },
   models: [{ id: 'pl-a', kind: 'image', pricing: { currency: 'USD', perImage: { default: 0.5 } } }],
-  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll'],
-  beforeRequest(ctx) {
-    ctx.async.enabled = true
-    ctx.request.method = 'POST'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/images/generations'
-    return undefined
-  },
-  afterCreate(ctx) {
-    return { jobId: (ctx.response.json || {}).task_id, status: 'queued' }
-  },
-  beforePoll(ctx) {
-    ctx.request.method = 'GET'
-    ctx.request.url = ctx.provider.baseUrl + '/v1/images/tasks/' + encodeURIComponent(ctx.async.jobId)
-    return undefined
-  },
-  afterPoll(ctx) {
-    const d = ctx.response.json || {}
-    if (d.status === 'done') {
-      return { status: 'completed', progress: 100, urls: ['https://cdn/a.png', 'https://cdn/b.png'] }
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream'],
+  onClientRequest(ctx) { ctx.async.enabled = true },
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      return { method: 'GET', url: ctx.provider.baseUrl + '/v1/images/tasks/' + encodeURIComponent(ctx.async.jobId) }
     }
-    return { status: 'in_progress', progress: d.progress }
+    return { method: 'POST', url: ctx.provider.baseUrl + '/v1/images/generations', body: ctx.body }
+  },
+  afterRequestUpstream(ctx) {
+    const d = ctx.response.json || {}
+    if (ctx.stage === 'create') {
+      return { jobId: d.task_id, status: 'queued' }
+    }
+    if (d.status === 'done') {
+      return { status: 'completed', progress: 100, urls: ['https://cdn/a.png', 'https://cdn/b.png'], settle: true }
+    }
+    return { status: 'in_progress' }
   }
 })`
 
@@ -497,18 +510,36 @@ func TestEndToEndCanonicalTaskShape(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d %s", resp.StatusCode, body)
 	}
+	var created map[string]any
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatal(err)
+	}
+	if created["object"] != "image" {
+		t.Fatalf("object %v, want image: %s", created["object"], body)
+	}
+	if created["model"] != "pl-a" {
+		t.Fatalf("model %v, want pl-a: %s", created["model"], body)
+	}
+	id, _ := created["id"].(string)
+	if id == "" {
+		t.Fatalf("id missing: %s", body)
+	}
+	if _, has := created["url"]; has {
+		t.Fatalf("legacy singular url must be gone, artifacts live in result: %s", body)
+	}
+
+	// Artifacts appear on the polled row, not on the create answer.
+	h.waitJob(t, id, 5*time.Second)
+	resp, body = h.get(t, "/v1/images/generations/"+id)
+	if resp.StatusCode != 200 {
+		t.Fatalf("task read %d %s", resp.StatusCode, body)
+	}
 	var out map[string]any
 	if err := json.Unmarshal(body, &out); err != nil {
 		t.Fatal(err)
 	}
-	if out["object"] != "image" {
-		t.Fatalf("object %v, want image: %s", out["object"], body)
-	}
-	if out["model"] != "pl-a" {
-		t.Fatalf("model %v, want pl-a: %s", out["model"], body)
-	}
-	if out["id"] == "" || out["id"] == nil {
-		t.Fatalf("id missing: %s", body)
+	if out["object"] != "image" || out["model"] != "pl-a" || out["id"] != id {
+		t.Fatalf("canonical fields lost on the polled row: %s", body)
 	}
 	if _, has := out["url"]; has {
 		t.Fatalf("legacy singular url must be gone, artifacts live in result: %s", body)

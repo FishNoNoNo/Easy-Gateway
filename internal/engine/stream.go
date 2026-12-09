@@ -27,27 +27,24 @@ type sseFrame struct {
 // handleStream processes a streaming upstream response. The returned Result's
 // Stream channel must be drained by the caller; usage is accumulated into
 // costs as frames pass.
+//
+// The hook order on the response side is:
+//
+//	beforeResponseClient (headers are known, body has not started)
+//	  → frames are proxied to the client
+//	  → beforeSettle at the end
+//
+// beforeResponseClient runs before the first byte, so its body can only turn
+// an error status into a proper error; the stream itself is passed through.
 func (e *Engine) handleStream(ctx context.Context, cancel context.CancelFunc, req Request, lp *provider.LoadedProvider, spec *provider.Spec, cand router.Candidate, ep provider.Endpoint, km auth.KeyMaterial, resp *http.Response, sess *jsengine.Session, rec *store.Request, costs *costState) Result {
 	ch := make(chan protocol.StreamEvent, 64)
 	rec.TTFBMs = 0
 
-	// Upstream request cycle closes (afterRequest), then the client response
-	// side opens (beforeResponse). Settlement hooks run when the stream ends.
+	// The client response side opens once the upstream headers are in. The
+	// stream has not started, so ctx.response carries status and headers only.
 	if sess != nil {
 		_ = sess.SetCtxField("response", &jsengine.ResponseDoc{Status: resp.StatusCode, Headers: headerMap(resp.Header)})
-		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "afterRequest"); ge != nil {
-			// No stream loop runs for this attempt, so persist here.
-			markStreamError(rec, ge.Code, ge.Message)
-			rec.HTTPStatus = ge.HTTPStatus
-			sess.Release()
-			resp.Body.Close()
-			close(ch)
-			pctx, pcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			e.finishStream(pctx, req, cand, costs, rec, nil)
-			pcancel()
-			return Result{Status: rec.HTTPStatus, Header: http.Header{}, Stream: ch}
-		}
-		if _, ge := jsengine.CallHook(sess, spec.BaseURL, "beforeResponse"); ge != nil {
+		if _, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookBeforeResponse); ge != nil {
 			markStreamError(rec, ge.Code, ge.Message)
 			rec.HTTPStatus = ge.HTTPStatus
 			sess.Release()
@@ -60,7 +57,7 @@ func (e *Engine) handleStream(ctx context.Context, cancel context.CancelFunc, re
 		}
 	}
 
-	go e.streamLoop(ctx, cancel, req, lp, spec, cand, ep, resp, sess, rec, costs, ch)
+	go e.streamLoop(ctx, cancel, req, spec, cand, ep, resp, sess, rec, costs, ch)
 	return Result{Status: resp.StatusCode, Header: http.Header{"Content-Type": {"text/event-stream"}}, Stream: ch}
 }
 
@@ -68,22 +65,14 @@ func geStatus(err error) int {
 	return protocol.AsGateway(err, "stream").HTTPStatus
 }
 
-func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req Request, lp *provider.LoadedProvider, spec *provider.Spec, cand router.Candidate, ep provider.Endpoint, resp *http.Response, sess *jsengine.Session, rec *store.Request, costs *costState, out chan<- protocol.StreamEvent) {
-	// Registered first so it fires last, after the channel is closed and the
-	// body released: the client gets EOF without waiting on the database. The
-	// detached context keeps the write alive after the attempt is cancelled.
+func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req Request, spec *provider.Spec, cand router.Candidate, ep provider.Endpoint, resp *http.Response, sess *jsengine.Session, rec *store.Request, costs *costState, out chan<- protocol.StreamEvent) {
+	// Registered first so it fires last: the client gets EOF without waiting on
+	// the database. Settlement runs after the stream closes, on the same
+	// session; it must run before the session is released.
 	defer func() {
-		// onStreamEnd sees the stream close, whether it ended normally, was
-		// canceled, or failed. It runs before usage is folded and settled.
-		if sess != nil {
-			if ret, ge := jsengine.CallHook(sess, spec.BaseURL, "onStreamEnd"); ge == nil {
-				e.emitStreamResult(out, ret, costs)
-			}
-		}
-		e.readStreamUsage(sess, costs)
 		pctx, pcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer pcancel()
 		e.finishStream(pctx, req, cand, costs, rec, sess)
+		pcancel()
 	}()
 	defer close(out)
 	defer resp.Body.Close()
@@ -112,27 +101,12 @@ func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req 
 	heartbeat := time.NewTicker(e.cfg.Heartbeat)
 	defer heartbeat.Stop()
 
-	// Passthrough usage is scanned only when the adapter declares streamUsage.
+	// Passthrough usage is scanned when the adapter declares streamUsage.
 	usagePath := endpoint.EffectiveUsagePath(cand.Model, ep)
 	scanUsage := endpoint.EffectiveBool(cand.Model.StreamUsage, ep.StreamUsage)
-	jsStream := sess != nil && sess.Has("onStreamEvent")
 
 	frames := make(chan sseFrame, 16)
 	go readSSE(ctx, scanner, frames)
-
-	// onStreamStart sees the stream open, before any frame.
-	if sess != nil {
-		ret, ge := jsengine.CallHook(sess, spec.BaseURL, "onStreamStart")
-		if ge != nil {
-			markStreamError(rec, ge.Code, ge.Message)
-			out <- protocol.StreamEvent{Event: "error", Data: []byte(`{"error":{"code":"adapter_on_stream_start","type":"gateway_error"}}`)}
-			return
-		}
-		if e.emitStreamResult(out, ret, costs) {
-			e.readStreamUsage(sess, costs)
-			return
-		}
-	}
 
 	for {
 		select {
@@ -160,8 +134,8 @@ func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req 
 				firstByte = false
 			}
 
-			// Anthropic conversion applies unless JS stream hooks took over.
-			if converter != nil && !jsStream {
+			// Anthropic conversion is Go-native; adapters never see frames.
+			if converter != nil {
 				outs, done, err := converter.Handle(f.event, f.data)
 				if err != nil {
 					markStreamError(rec, "upstream_stream_interrupted", "stream parse failed")
@@ -178,33 +152,25 @@ func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req 
 				continue
 			}
 
-			// JS conversion session.
-			if jsStream {
-				ev := map[string]any{"event": f.event, "data": string(f.data)}
-				var parsed any
-				if json.Unmarshal(f.data, &parsed) == nil {
-					ev["json"] = parsed
-				}
-				ret, err := sess.CallEvent("onStreamEvent", ev)
-				if err != nil {
-					markStreamError(rec, "adapter_stream_error", err.Error())
-					out <- protocol.StreamEvent{Event: "error", Data: []byte(`{"error":{"code":"adapter_stream_error","type":"gateway_error"}}`)}
-					return
-				}
-				if done := e.emitStreamResult(out, ret, costs); done {
-					e.readStreamUsage(sess, costs)
-					return
-				}
-				continue
-			}
-
-			// Byte passthrough. Optionally scan usage.
+			// Byte passthrough.
 			out <- protocol.StreamEvent{Event: f.event, Data: f.data}
 			if scanUsage {
 				e.maybeScanUsage(f.data, usagePath, costs)
 			}
 		}
 	}
+}
+
+// formatOf reads the wire format off the resolved spec's first endpoint.
+func formatOf(spec *provider.Spec) string {
+	if spec == nil || len(spec.Models) == 0 {
+		return "openai"
+	}
+	eps := spec.Models[0].EffectiveEndpoints()
+	if len(eps) == 0 {
+		return "openai"
+	}
+	return eps[0].FormatOrDefault()
 }
 
 // markStreamError records a mid-stream failure. The client already has a 200
@@ -214,42 +180,6 @@ func markStreamError(rec *store.Request, code, msg string) {
 	rec.ErrorScope = string(protocol.ScopeUpstream)
 	rec.ErrorCode = code
 	rec.ErrorMsg = truncate(msg, 1024)
-}
-
-// emitStreamResult writes one hook return value, folds any usage it carries
-// into costs, and reports whether the hook asked to end the stream.
-func (e *Engine) emitStreamResult(out chan<- protocol.StreamEvent, ret any, costs *costState) bool {
-	m, ok := ret.(map[string]any)
-	if !ok {
-		return false
-	}
-	if emits, ok := m["emit"].([]any); ok {
-		for _, item := range emits {
-			b, err := json.Marshal(item)
-			if err != nil {
-				continue
-			}
-			out <- protocol.StreamEvent{Data: b}
-		}
-	}
-	if um, ok := m["usage"].(map[string]any); ok {
-		mergeUsage(&costs.usage, um)
-	}
-	if d, ok := m["done"].(bool); ok {
-		return d
-	}
-	return false
-}
-
-func (e *Engine) readStreamUsage(sess *jsengine.Session, costs *costState) {
-	if sess == nil {
-		return
-	}
-	rb, err := jsengine.ReadCtx(sess)
-	if err != nil || rb.Usage == nil {
-		return
-	}
-	mergeUsage(&costs.usage, rb.Usage)
 }
 
 // maybeScanUsage extracts a trailing usage object from a passthrough frame
@@ -294,16 +224,12 @@ func (e *Engine) maybeScanUsage(data []byte, path *provider.UsagePath, costs *co
 // usage and cost are known. Do() skips persistence for a handed-off stream.
 func (e *Engine) finishStream(ctx context.Context, req Request, cand router.Candidate, costs *costState, rec *store.Request, sess *jsengine.Session) {
 	// Settlement runs at the end of the stream whether or not the client is
-	// still attached. The adapter's beforeSettle gets the last word on price.
-	if sess != nil {
-		modelCurrency, modelRate := e.modelCurrency(cand)
-		if ret, rate, err := e.runSettleHooks(ctx, sess, &costs.usage, modelCurrency, modelRate); err != nil {
-			e.cfg.Log.Warn("adapter beforeSettle", "err", err, "trace_id", rec.TraceID)
-		} else if ret != nil {
-			costs.actual = ret.Micros
-			costs.settleOverride = true
-			costs.quoteFXRate = rate
-		}
+	// still attached. beforeSettle gets the last word on price.
+	modelCurrency, modelRate := e.modelCurrency(cand)
+	if q, rate, err := e.runSettleHook(ctx, sess, &costs.usage, modelCurrency, modelRate); err == nil && q != nil {
+		costs.actual = q.Micros
+		costs.settleOverride = true
+		costs.quoteFXRate = rate
 	}
 
 	e.settle(ctx, cand, costs)

@@ -26,10 +26,10 @@ type CompiledSpec struct {
 func (c *CompiledSpec) Has(hook string) bool { return c.Hooks[hook] }
 
 // Effective applies the whitelist rule: when hooks is declared, only listed
-// hooks run; otherwise every implemented hook runs. Diagnostics (selftest,
-// healthcheck) are always callable when implemented.
+// hooks run; otherwise every implemented hook runs. selftest is a diagnostic,
+// not a lifecycle hook, so it is always callable when implemented.
 func (c *CompiledSpec) Effective(hook string) bool {
-	if hook == "selftest" || hook == "healthcheck" {
+	if hook == HookSelftest {
 		return c.Hooks[hook]
 	}
 	if len(c.Declared) == 0 {
@@ -164,9 +164,9 @@ func Compile(id, name, source string, maxSize int) (*CompiledSpec, []string, err
 			}
 		}
 		for h := range compiled.Hooks {
-			// selftest and healthcheck are diagnostics, not lifecycle hooks:
-			// they are never declared in the hooks whitelist.
-			if h == "selftest" || h == "healthcheck" {
+			// selftest is a diagnostic, not a lifecycle hook: it is never
+			// declared in the hooks whitelist.
+			if h == HookSelftest {
 				continue
 			}
 			if !seen[h] {
@@ -213,14 +213,9 @@ func mustJSON(v any) string {
 	return string(b)
 }
 
-var knownHooks = []string{
-	"onRequestStart", "afterUsage", "onError", "beforeSettle",
-	"beforeRequest", "afterRequest", "beforeResponse", "afterResponse",
-	"onStreamStart", "onStreamEvent", "onStreamEnd",
-	"beforeCreate", "afterCreate", "beforePoll", "afterPoll",
-	"beforePoll", "afterPoll", "beforeContent", "afterContent",
-	"onWebhook", "selftest", "healthcheck",
-}
+// knownHooks is every function name probed on the spec. LifecycleHooks is the
+// request-facing subset; selftest is load-time only.
+var knownHooks = append(append([]string{}, LifecycleHooks...), HookSelftest)
 
 // quoteString mirrors JS quoting for error messages.
 func quoteString(s string) string { return strconv.Quote(s) }

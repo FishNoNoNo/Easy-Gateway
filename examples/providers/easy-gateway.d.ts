@@ -3,7 +3,22 @@
  *
  * 只在编辑器生效，网关运行时不加载。用法：在 .js 顶部加
  *   /// <reference path="./easy-gateway.d.ts" />
- * 钩子顺序、异步时序等细节见 docs/dev/design.md。
+ * 钩子顺序与时序见 docs/dev/design.md。
+ *
+ * 七个钩子，按"谁在发起"分成两层：
+ *
+ *   客户端层（一次客户端调用各一次）
+ *     onClientRequest      请求进来，整理请求 / 预扣
+ *     beforeResponseClient 返回客户端前，整理响应体
+ *   上游层（每次打上游各一次）
+ *     beforeRequestUpstream 打上游前，整理请求体
+ *     afterRequestUpstream  上游返回后，整理响应 / 声明任务
+ *   独立
+ *     onUpstreamCallback   上游回调
+ *     beforeSettle         结算
+ *     onError              错误映射
+ *
+ * 同一钩子被多个阶段复用时，用 ctx.stage 分流，不需要为每个阶段写一份。
  */
 
 // ============================================================================
@@ -38,30 +53,33 @@ declare type MicroUSD = number
 // ============================================================================
 
 declare type HookName =
-  // 跨环节
-  | 'onRequestStart'
-  | 'afterUsage'
-  | 'onError'
+  // 客户端层
+  | 'onClientRequest'
+  | 'beforeResponseClient'
+  // 上游层
+  | 'beforeRequestUpstream'
+  | 'afterRequestUpstream'
+  // 独立
+  | 'onUpstreamCallback'
   | 'beforeSettle'
-  // 通用：请求侧
-  | 'beforeRequest'
-  | 'afterRequest'
-  // 通用：响应侧
-  | 'beforeResponse'
-  | 'afterResponse'
-  // 流式
-  | 'onStreamStart'
-  | 'onStreamEvent'
-  | 'onStreamEnd'
-  // 异步（细分钩子，可选）
-  | 'beforeCreate'
-  | 'afterCreate'
-  | 'beforePoll'
-  | 'afterPoll'
-  | 'beforeContent'
-  | 'afterContent'
-  // 上游回调
-  | 'onWebhook'
+  | 'onError'
+
+/** ctx.stage：当前这次调用处于哪一段。 */
+declare type Stage =
+  /** 任务式入口：worker 发出第一次上游请求 */
+  | 'create'
+  /** 普通入口：一次上游请求就是答案 */
+  | 'sync'
+  /** 客户端读任务：只查任务表，不打上游 */
+  | 'query'
+  /** worker 轮询上游 */
+  | 'poll'
+  /** 客户端下载任务产物 */
+  | 'content'
+  /** 上游回调 */
+  | 'callback'
+  /** 结算 */
+  | 'settle'
 
 // ============================================================================
 // 用量与计价
@@ -103,6 +121,8 @@ declare interface Pricing {
 
 /** ctx.pricing：已按汇率折算、以微美元/单位表示的价格 */
 declare interface ResolvedPricing {
+  /** 模型声明币种的微单位；currency 给出币种 */
+  currency?: string
   /** 微美元 / 1 token（数值上等于 USD/1M token 的标价） */
   inputPerMTok?: number
   outputPerMTok?: number
@@ -217,9 +237,14 @@ declare interface ContentSlot {
   headers?: Record<string, string>
   filename?: string
   contentType?: string
+  /** true 表示由网关代理下载，而不是 302 让客户端自己去取 */
+  binary?: boolean
 }
 
-/** 钩子返回此结构时，Go 用它覆盖 ctx.request 上的同名字段 */
+/**
+ * 钩子返回此结构时，Go 用它覆盖 ctx.request 上的同名字段。
+ * 用于 beforeRequestUpstream。
+ */
 declare interface OutboundRequest {
   /** 绝对 URL，与 path 二选一 */
   url?: string
@@ -234,12 +259,10 @@ declare interface OutboundRequest {
 }
 
 // ============================================================================
-// 异步任务（时序见 design.md 5.7）
+// 异步任务
 // ============================================================================
 
 declare interface AsyncCtx {
-  /** 本次请求是否异步；beforeRequest 置 true 后才会调用 beforeCreate */
-  enabled?: boolean
   /** 上游任务 id */
   jobId?: string
   status?: JobStatus
@@ -254,97 +277,245 @@ declare interface AsyncCtx {
   previousStatus?: JobStatus
   /** 产物地址需经 content 阶段解析 */
   needsContent?: boolean
+  /** 置 true 让 Go 现在就结算（即使没给终态） */
+  settle?: boolean
+  /** 本次请求是否异步（兼容字段；任务式入口恒为 true） */
+  enabled?: boolean
 }
 
 declare interface AsyncCreateResult {
-  /** 上游任务 id */
-  jobId: string
+  /** 上游任务 id；有了它 Go 就接管轮询 */
+  jobId?: string
   status?: JobStatus
   progress?: number
-  /** 原始响应，留档 */
-  raw?: any
-}
-
-declare interface AsyncPollResult {
-  status: JobStatus
-  progress?: number
+  /** 上游一次就答完时的产物 */
   urls?: string[]
   duration?: number
   size?: string
   error?: { code?: string; message?: string }
-  /** 本轮之后再轮询一次 */
+  /** 置 true 让 Go 现在结算 */
+  settle?: boolean
+  /** 适配器自定义原样数据，Go 不读 */
+  raw?: any
+  /** 本次上游响应里的用量（可选） */
+  usage?: Usage
+}
+
+declare interface AsyncPollResult extends AsyncCreateResult {
+  /** 继续轮询，即使 status 看起来是终态 */
   keepPolling?: boolean
-  /** 产物地址需经 content 阶段解析 */
+  /** true 表示 urls 还需要 content 阶段解析 */
   needsContent?: boolean
-}
-
-/** onWebhook 的 ctx.webhook：上游回调原文 */
-declare interface WebhookSlot {
-  /** 解析后的 JSON；非 JSON 回调为 undefined */
-  body?: any
-  /** 原始回调体 */
-  text: string
-  /** 回调请求头 */
-  headers: Record<string, string>
-  /** 查询参数 */
-  query: Record<string, string>
-  /** /webhook/{jobId} 之后的额外路径，已去掉前导斜杠 */
-  rest: string
-}
-
-/** onWebhook 的返回；与 AsyncPollResult 同形 */
-declare interface WebhookResult {
-  /** 终态：completed / failed / canceled / expired */
-  status: JobStatus
-  progress?: number
-  urls?: string[]
-  duration?: number
-  size?: string
-  error?: { code?: string; message?: string }
-  /** 补写 ctx.async.jobId */
-  jobId?: string
-  /** 产物地址需经 content 阶段解析 */
-  needsContent?: boolean
-  /** 原始回调，留档 */
-  raw?: any
 }
 
 declare interface AsyncContentResult {
-  /** 产物地址 */
   url: string
   headers?: Record<string, string>
   filename?: string
   contentType?: string
-  /** true 时由网关下载并转发字节流，否则 302 重定向 */
   binary?: boolean
 }
 
-/** content 阶段 beforeContent 的返回；与 AsyncContentResult 同形 */
-declare type ContentResult = AsyncContentResult
+/** onUpstreamCallback 的 ctx.callback */
+declare interface WebhookSlot {
+  /** 解析后的 JSON；非 JSON 回调为 undefined */
+  body?: any
+  /** 原始 body */
+  text: string
+  headers: Record<string, string>
+  query: Record<string, string>
+  /** /webhook/{jobId} 之后的额外路径 */
+  rest: string
+}
 
-/** 头转发规则，每侧只能选 allow 或 deny 之一；通配符 * 大小写不敏感 */
-declare interface HeaderFilter {
-  /** 白名单：只转发命中项 */
-  allow?: string[]
-  /** 黑名单：转发命中项以外的全部 */
-  deny?: string[]
+/** onUpstreamCallback 的返回值，与 AsyncPollResult 同形 */
+declare interface WebhookResult extends AsyncPollResult {
+  /** 创建时没拿到上游 ID 时补写 */
+  jobId?: string
+}
+
+// ============================================================================
+// 钩子
+// ============================================================================
+
+declare interface Ctx {
+  // ---- 只读：Go 提供，改了无效 ----
+  readonly traceId: string
+  /** 当前阶段；同一钩子被多个阶段复用时据此分流 */
+  readonly stage: Stage
+  readonly attempt: number
+  readonly kind: Kind
+  readonly stream: boolean
+  readonly requestId: string
+  readonly userId?: string
+  readonly key: { id: string; label: string; prefix: string; config: object; secret?: string }
+  // secret 仅在 spec.exposeSecret === true 时存在，否则为 undefined
+  readonly provider: { id: string; baseUrl: string; config: object }
+  readonly model: { upstreamId: string; publicName: string; kind: Kind; baseUrl: string }
+  readonly rawBody: string
+  readonly rawHeaders: Record<string, string>
+  // 客户端这次调用的公开请求；响应侧钩子据此区分创建 / 状态查询 / 取产物
+  readonly client: { method: string; path: string; query: Record<string, string>; headers: Record<string, string> }
+  // 网关侧的任务对象（只读）：id / model / status / progress / result / createdAt。
+  readonly task?: TaskSlot
+  readonly pricing?: ResolvedPricing
+
+  // ---- 可写：钩子改了，Go 立刻生效 ----
+  request: RequestSlot
+  /** 入站 canonical 请求体（可写；onClientRequest 的返回值与它等价） */
+  body: any
+  state: object
+  response?: ResponseSlot
+  content?: ContentSlot
+  usage?: Usage
+  quote?: Quote
+  /** 异步任务预扣；onClientRequest 写入 */
+  reserve?: { micros: number; currency?: 'USD' | 'CNY'; reason?: string }
+  async: AsyncCtx
+  /** 仅 onUpstreamCallback 内存在：上游回调原文 */
+  callback?: WebhookSlot
+  stop?: boolean
+  error?: { status?: number; code?: string; message?: string }
+}
+
+declare interface TaskSlot {
+  id: string
+  object: string
+  model: string
+  status: JobStatus
+  progress: number
+  duration: number
+  size?: string
+  result?: string[]
+  createdAt: number
+  finishedAt?: number
+  error?: { code?: string; message?: string }
+}
+
+declare interface ProviderSpec {
+  apiVersion: 1
+  id: string
+  name: string
+  /** 默认上游地址，可省略；省略时创建/修改供应商必须填写覆盖地址 */
+  baseUrl?: string
+  auth?: AuthSpec
+  headers?: Record<string, string>
+  defaultTimeoutMs?: number
+  autoExpose?: boolean
+  defaultWeight?: number
+  exposeSecret?: boolean
+  asyncDefaults?: { intervalMs?: number; maxIntervalMs?: number; timeoutMs?: number }
+  headerRules?: HeaderRules
+  models: ModelSpec[]
+
+  /** 本供应商用到的钩子；写了就是白名单，加载时校验"声明/实现一致" */
+  hooks?: HookName[]
+
+  // ---- 客户端层 ----
+  /**
+   * 客户端请求进来。ctx.body 是本次客户端请求体；返回 { body } 或就地改
+   * ctx.body 都能生效。任务式入口在这里写 ctx.reserve 预扣。
+   */
+  onClientRequest?(ctx: Ctx): { body?: any } | void
+  /**
+   * 返回客户端前。返回值是客户端响应体：
+   *  - query / create：返回值合并到 canonical 任务对象之上
+   *  - sync：返回值作为响应体
+   *  - content：返回值可以是 { url, filename, contentType, binary } 产物目标
+   */
+  beforeResponseClient?(ctx: Ctx): object | void
+
+  // ---- 上游层 ----
+  /** 打上游前。返回值合并到 ctx.request（url / method / headers / query / body）。 */
+  beforeRequestUpstream?(ctx: Ctx): OutboundRequest | void
+  /**
+   * 上游返回后。返回值合并到 ctx.async：
+   *  create 阶段返回 jobId 即声明任务；poll 阶段返回 status / urls / duration；
+   *  settle: true 表示现在就结算。response.json 是上游原始响应。
+   */
+  afterRequestUpstream?(ctx: Ctx): AsyncCreateResult | void
+
+  // ---- 独立 ----
+  /** 上游回调。ctx.callback 是回调原文；返回值同 afterRequestUpstream。 */
+  onUpstreamCallback?(ctx: Ctx): WebhookResult | void
+  /** 结算前。返回 Quote 作为最终金额；返回 null 回退声明价。 */
+  beforeSettle?(ctx: Ctx): Quote | null | void
+  /** 上游失败时。返回 ErrorMapping 覆盖默认分类。 */
+  onError?(ctx: Ctx, err: { status: number; message: string }): ErrorMapping | void
+
+  // ---- 非生命周期 ----
+  selftest?(): object
+}
+
+declare interface AuthSpec {
+  type: 'none' | 'bearer' | 'header' | 'query' | 'basic' | 'oauth2_client_credentials'
+    | 'gcp_service_account' | 'aws_sigv4'
+  header?: string
+  name?: string
+  template?: string
+  user?: string
+  tokenUrl?: string
+  scope?: string
+  audience?: string
+  region?: string
+  service?: string
+}
+
+declare interface ModelSpec {
+  /** 注册键，同一供应商内唯一；默认也是对外模型名。 */
+  id: string
+  /** 上游实际使用的模型名；省略时等于 id */
+  upstreamId?: string
+  kind: Kind
+  /**
+   * 端点列表：一个模型可以同时声明多个接入方式，按顺序做故障转移。
+   * 省略 endpoints 的模型必须靠钩子自己设置 ctx.request.url。
+   */
+  endpoints?: Endpoint[]
+  caps?: { stream?: boolean; tools?: boolean; vision?: boolean; audioIn?: boolean; audioOut?: boolean; json?: boolean; reasoning?: boolean; multipleImages?: boolean; files?: boolean }
+  limits?: { context?: number; maxOutput?: number }
+  pricing?: Pricing
+  usage?: UsagePath
+  request?: { modelField?: string; defaults?: Record<string, unknown>; remove?: string[] }
+  businessError?: { codePath: string; okValues: (string | number)[]; messagePath?: string }
+  headers?: Record<string, string>
+  streamUsage?: boolean
+  multipart?: boolean
+  binaryResponse?: boolean
+  imageResponse?: 'url' | 'b64_json'
+  asyncJob?: AsyncJobSpec
+}
+
+declare interface Endpoint {
+  /** 协议形状。省略 = openai 字节透传；'anthropic' = Go 原生转换（仅 kind: 'chat'） */
+  format?: 'openai' | 'anthropic'
+  /** 相对 baseUrl 的路径，原样拼接 */
+  path: string
+  method?: string
+  headers?: Record<string, string>
+  request?: { modelField?: string; defaults?: Record<string, unknown>; remove?: string[] }
+  streamFormat?: 'sse' | 'ndjson' | 'raw'
+  streamUsage?: boolean
+  multipart?: boolean
+  binaryResponse?: boolean
+  imageResponse?: 'url' | 'b64_json'
+  usage?: UsagePath
+  /** 端点的稳定标识，用于日志与后台展示 */
+  name?: string
 }
 
 declare interface HeaderRules {
-  /** 客户端请求头 → 上游请求头 */
-  request?: HeaderFilter
-  /** 上游响应头 → 客户端响应头 */
-  response?: HeaderFilter
+  request?: { allow?: string[]; deny?: string[] }
+  response?: { allow?: string[]; deny?: string[] }
 }
 
 declare interface AsyncJobSpec {
   create: {
     path: string
-    /** 任务 ID 在创建响应里的路径，如 'data.task_id' */
     resultPath: string
     statusPath?: string
     progressPath?: string
-    initialStatus: 'queued' | 'in_progress'
+    initialStatus?: string
   }
   poll: {
     pathTemplate: string
@@ -355,323 +526,32 @@ declare interface AsyncJobSpec {
     errorPath?: string
     intervalMs?: number
     timeoutMs?: number
-    /** 上游状态 → 规范状态；未列出视为 in_progress */
-    statusMap: Record<string, JobStatus>
+    statusMap: Record<string, string>
   }
+  webhook?: { header?: string; encoding?: 'hex' | 'base64'; prefix?: string }
   content?: { pathTemplate: string; method?: string; binary?: boolean }
-  /** 上游回调声明 */
-  webhook?: {
-    /** 签名头名，如 'x-signature'；省略即不校验签名 */
-    header?: string
-    /** 签名编码，默认 'hex' */
-    encoding?: 'hex' | 'base64'
-    /** 比较前从签名头剥掉的前缀，如 'sha256=' */
-    prefix?: string
-  }
+}
+
+declare interface HealthResult {
+  ok: boolean
+  message?: string
 }
 
 // ============================================================================
-// 流式
-// ============================================================================
-
-declare interface StreamResult {
-  /** 依次写成 data: <json>\n\n */
-  emit?: any[]
-  /** 出现即记录用量 */
-  usage?: Usage
-  /** 终止流 */
-  done?: boolean
-}
-
-// ============================================================================
-// 钩子上下文
-// ============================================================================
-
-declare interface Ctx {
-  // ---- 只读 ----
-  readonly traceId: string
-  readonly attempt: number
-  readonly kind: Kind
-  readonly stream: boolean
-  readonly requestId: string
-  readonly userId?: string
-  readonly key: {
-    id: string
-    label: string
-    prefix: string
-    /** 自定义配置（不含明文 Key） */
-    config: Record<string, any>
-    /** 明文 Key，仅 exposeSecret 时存在 */
-    secret?: string
-  }
-  readonly provider: {
-    id: string
-    baseUrl: string
-    config: Record<string, any>
-  }
-  readonly model: {
-    upstreamId: string
-    publicName: string
-    kind: Kind
-    baseUrl: string
-  }
-  /** 原始请求体字符串（未解析） */
-  readonly rawBody: string
-  /** 客户端原始请求头（不含 Authorization） */
-  readonly rawHeaders: Record<string, string>
-  /** 客户端这次调用的请求；轮询阶段为创建时冻结的那份 */
-  readonly client: {
-    method: string
-    path: string
-    query: Record<string, string>
-    headers: Record<string, string>
-  }
-  /** 网关侧任务对象，由 async_jobs 行投影 */
-  readonly task?: {
-    id: string
-    /** 任务的 kind：'video' / 'image' / ... */
-    object: string
-    model: string
-    status: JobStatus
-    progress: number
-    duration: number
-    size?: string
-    result?: string[]
-    createdAt: number
-    finishedAt?: number
-    error?: { code?: string; message?: string }
-  }
-  /** 以模型声明币种计的单价；ctx.pricing.currency 给出币种 */
-  readonly pricing?: ResolvedPricing
-
-  // ---- 可写 ----
-  request: RequestSlot
-  /** 入站 canonical 请求体 */
-  body: any
-  /** 请求内共享状态，跨钩子保持 */
-  state: Record<string, any>
-  response?: ResponseSlot
-  /** content 阶段的产物信息 */
-  content?: ContentSlot
-  usage?: Usage
-  quote?: Quote
-  /** 异步任务预扣 */
-  /** 预扣金额；currency 省略即模型声明币种 */
-  reserve?: { micros: MicroUSD; reason?: string; currency?: 'USD' | 'CNY' }
-  async?: AsyncCtx
-  /** onWebhook 阶段的上游回调内容 */
-  webhook?: WebhookSlot
-  /** 置 true 跳过当前阶段的上游请求 */
-  stop?: boolean
-  error?: { status?: number; code?: string; message?: string }
-
-  /** 脚本自定义字段，Go 不读 */
-  [key: string]: any
-}
-
-// ============================================================================
-// 宿主 API
-// ============================================================================
-
-declare interface Gw {
-  log(level: 'debug' | 'info' | 'warn' | 'error', msg: string, fields?: Record<string, any>): void
-  uuid(): string
-  /** UTC 毫秒时间戳 */
-  now(): number
-  random(): number
-
-  sha256(s: string): string
-  hmacSha256(secret: string, msg: string): string
-  /** 签名等需要原始字节的场景 */
-  hmacSha256Bytes(secret: string, msg: string): Uint8Array
-
-  base64: {
-    encode(input: string | Uint8Array): string
-    decode(s: string): string
-  }
-  base64urlEncode(input: string | Uint8Array): string
-
-  /** 抛出 adapter 类错误 */
-  error(code: string, msg: string): Error
-}
-
-declare const gw: Gw
-
-// ============================================================================
-// 声明结构
-// ============================================================================
-
-declare interface AuthSpec {
-  type:
-    | 'none'
-    | 'bearer'
-    | 'header'
-    | 'query'
-    | 'basic'
-    | 'oauth2_client_credentials'
-    | 'gcp_service_account'
-    | 'aws_sigv4'
-  /** type='header' 时必填，如 'x-api-key' */
-  header?: string
-  /** type='query' 时必填 */
-  name?: string
-  template?: string
-  /** type='basic' 时的用户名 */
-  user?: string
-  /** oauth2_client_credentials：client_id/secret 取 key.config */
-  tokenUrl?: string
-  scope?: string
-  audience?: string
-  /** aws_sigv4 */
-  region?: string
-  service?: string
-}
-
-declare interface Caps {
-  stream?: boolean
-  tools?: boolean
-  vision?: boolean
-  audioIn?: boolean
-  audioOut?: boolean
-  json?: boolean
-  reasoning?: boolean
-  multipleImages?: boolean
-  files?: boolean
-}
-
-declare interface BusinessError {
-  codePath: string
-  okValues: (string | number)[]
-  messagePath?: string
-}
-
-declare interface Endpoint {
-  /** 协议形状：省略即 openai 字节透传；'anthropic' 仅对 kind='chat' 有效 */
-  format?: 'openai' | 'anthropic'
-  /** 相对 baseUrl 的路径，原样拼接 */
-  path: string
-  /** 默认 POST */
-  method?: string
-
-  /** 端点级覆盖，缺省继承 ModelSpec 顶层 */
-  headers?: Record<string, string>
-  request?: {
-    modelField?: string
-    defaults?: Record<string, any>
-    remove?: string[]
-  }
-  streamFormat?: 'sse' | 'ndjson' | 'raw'
-  streamUsage?: boolean
-  multipart?: boolean
-  binaryResponse?: boolean
-  imageResponse?: 'url' | 'b64_json'
-  usage?: UsagePath
-
-  /** 端点标识，省略时取 `${format}:${path}` */
-  name?: string
-}
-
-declare interface ModelSpec {
-  /** 注册键，同一供应商内唯一；默认也是对外模型名 */
-  id: string
-  /** 上游实际使用的模型名；省略时等于 id */
-  upstreamId?: string
-  kind: Kind
-
-  /** 端点列表，按顺序故障转移；不声明时 url 由 beforeRequest 提供 */
-  endpoints?: Endpoint[]
-
-  caps?: Caps
-  limits?: { context?: number; maxOutput?: number }
-  pricing?: Pricing
-  usage?: UsagePath
-  request?: {
-    modelField?: string
-    defaults?: Record<string, any>
-    remove?: string[]
-  }
-  businessError?: BusinessError
-  headers?: Record<string, string>
-  streamUsage?: boolean
-  multipart?: boolean
-  binaryResponse?: boolean
-  imageResponse?: 'url' | 'b64_json'
-  asyncJob?: AsyncJobSpec
-}
-
-
-declare interface ProviderSpec {
-  apiVersion: 1
-  id: string
-  name: string
-  /** 默认上游地址；省略时由端点 path / 运营配置 / 钩子决定 */
-  baseUrl?: string
-  auth?: AuthSpec
-  headers?: Record<string, string>
-  defaultTimeoutMs?: number
-  autoExpose?: boolean
-  defaultWeight?: number
-  /** true 时向 ctx.key.secret 注入明文 Key（签名类适配器） */
-  exposeSecret?: boolean
-  asyncDefaults?: {
-    intervalMs?: number
-    maxIntervalMs?: number
-    timeoutMs?: number
-  }
-  /** 请求头 / 响应头转发规则 */
-  headerRules?: HeaderRules
-  models: ModelSpec[]
-
-  /**
-   * 供应商级钩子声明，对所有模型统一生效。
-   * 写了就是白名单；省略则实现即启用。
-   */
-  hooks?: HookName[]
-
-  onRequestStart?(ctx: Ctx): void | Record<string, any>
-  /** 第一次上游请求 */
-  beforeRequest?(ctx: Ctx): OutboundRequest | void
-  /** 创建请求 */
-  beforeCreate?(ctx: Ctx): OutboundRequest | void
-  /** 上游请求结束后、客户端响应前 */
-  afterRequest?(ctx: Ctx): OutboundRequest | void
-  /** 客户端响应前置 */
-  beforeResponse?(ctx: Ctx): void
-  /** 客户端响应体；返回值覆盖在 canonical 任务对象之上 */
-  afterResponse?(ctx: Ctx): any
-  /** 终态用量；返回 usage 或写 ctx.usage */
-  afterUsage?(ctx: Ctx): Usage | void
-  /** 终态计价；返回 { micros } 或写 ctx.quote */
-  beforeSettle?(ctx: Ctx): Quote | null | void
-
-  // ---- 上游任务层 ----
-  /** 解析创建响应；返回带 jobId 的对象即声明异步 */
-  afterCreate?(ctx: Ctx): AsyncCreateResult
-  beforePoll?(ctx: Ctx): OutboundRequest | void
-  afterPoll?(ctx: Ctx): AsyncPollResult
-  beforeContent?(ctx: Ctx): AsyncContentResult
-  afterContent?(ctx: Ctx): AsyncContentResult | void
-  /** 上游回调；返回值写入任务行并立即结算 */
-  onWebhook?(ctx: Ctx): WebhookResult
-
-  // ---- 流式 ----
-  onStreamStart?(ctx: Ctx): StreamResult | void
-  onStreamEvent?(ctx: Ctx, ev: any): StreamResult | void
-  onStreamEnd?(ctx: Ctx): StreamResult | void
-
-  onError?(ctx: Ctx, err: {
-    status?: number
-    code?: string
-    message?: string
-    body?: any
-  }): ErrorMapping | null | void
-
-  healthcheck?(ctx: Ctx): { ok: boolean; message?: string }
-  selftest?(): { ok: boolean; request?: any; [key: string]: any }
-}
-
-// ============================================================================
-// 入口
+// 全局宿主
 // ============================================================================
 
 declare function defineProvider(spec: ProviderSpec): void
+
+declare const gw: {
+  log(level: 'debug' | 'info' | 'warn' | 'error', msg: string, fields?: Record<string, any>): void
+  uuid(): string
+  now(): number
+  random(): number
+  sha256(str: string): string
+  hmacSha256(secret: string, msg: string): string
+  hmacSha256Bytes(secret: string, msg: string): Uint8Array
+  base64: { encode(v: string | Uint8Array): string; decode(s: string): string }
+  base64urlEncode(v: string | Uint8Array): string
+  error(code: string, msg: string): never
+}

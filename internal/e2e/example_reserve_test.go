@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -52,6 +53,19 @@ func TestExampleReserveDemo(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("image status %d %s", resp.StatusCode, body)
 	}
+	var imgTask struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &imgTask); err != nil || imgTask.ID == "" {
+		t.Fatalf("image create did not answer with a task: %s", body)
+	}
+	// The image upstream is synchronous, so its one call runs in the worker; the
+	// hold taken at create is adjusted when that call settles.
+	h.waitJob(t, imgTask.ID, 5*time.Second)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && h.usedMicros(t) != 4166 {
+		time.Sleep(20 * time.Millisecond)
+	}
 	// 0.015 CNY/7.2 = 2083.33 micro per image, rounded per unit then × 2 = 4166.
 	if got := h.usedMicros(t); got != 4166 {
 		t.Fatalf("image charged %d, want 4166", got)
@@ -64,8 +78,8 @@ func TestExampleReserveDemo(t *testing.T) {
 	}
 	// The video settles asynchronously. beforeSettle quotes 0.07 CNY × 10 =
 	// 700000 CNY-micros; 700000/7.2 = 97222 micro-USD, on top of the image's 4166.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	videoDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(videoDeadline) {
 		if h.usedMicros(t) == 4166+97222 {
 			break
 		}

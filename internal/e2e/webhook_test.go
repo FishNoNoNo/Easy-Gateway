@@ -31,18 +31,18 @@ const webhookAdapter = `defineProvider({
     },
     pricing: { currency: 'USD', perSecond: 0.1 },
   }],
-  hooks: ['beforeRequest', 'onWebhook'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest', 'onUpstreamCallback'],
+  onClientRequest(ctx) {
     ctx.async.enabled = true
     const b = ctx.body || {}
     const body = { prompt: b.prompt, duration: Number(b.duration || 5) }
     if (ctx.async && ctx.async.callbackUrl) body.callback_url = ctx.async.callbackUrl
-    return { method: 'POST', path: '/v1/videos', body: body }
+    ctx.body = body
   },
   // The prompt picks the outcome so tests can drive both terminal states.
   // A callback whose path does not end in "done" is not a terminal one.
-  onWebhook(ctx) {
-    const w = ctx.webhook || {}
+  onUpstreamCallback(ctx) {
+    const w = ctx.callback || {}
     if (!/done$/.test(w.rest || '')) return { status: 'in_progress' }
     if ((ctx.body || {}).prompt === 'fail') {
       return { status: 'failed', error: { code: 'content_policy', message: 'rejected' } }
@@ -52,11 +52,13 @@ const webhookAdapter = `defineProvider({
       progress: 100,
       urls: ['https://cdn/w.mp4'],
       duration: 4,
+      settle: true,
     }
   }
 })`
 
-// createWebhookJob creates a task through /v1/videos.
+// createWebhookJob creates a task through /v1/videos and waits for the worker's
+// first upstream call, which is what the adapter sees the callback url in.
 func createWebhookJob(t *testing.T, h *harness, prompt string, seen *string) (jobID, callbackURL string) {
 	t.Helper()
 	body := fmt.Sprintf(`{"model":"wh-a","prompt":%q,"duration":4}`, prompt)
@@ -71,9 +73,28 @@ func createWebhookJob(t *testing.T, h *harness, prompt string, seen *string) (jo
 		t.Fatalf("create body has no id: %s", respBody)
 	}
 	if seen != nil {
+		// The create request is sent by the worker, so wait for it to land
+		// before reading what the adapter saw.
+		waitFor(t, 5*time.Second, func() bool {
+			job, err := h.store.GetJob(context.Background(), out.ID)
+			return err == nil && job.JobID != ""
+		})
 		return out.ID, *seen
 	}
 	return out.ID, ""
+}
+
+// waitFor polls until cond holds or the deadline passes.
+func waitFor(t *testing.T, d time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("condition not met before deadline")
 }
 
 // webhookUpstream serves task creation and a poll that never completes.
@@ -230,18 +251,19 @@ const noWebhookHookAdapter = `defineProvider({
     id: 'nw-a', kind: 'video',
     pricing: { currency: 'USD', perSecond: 0.1 },
   }],
-  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream'],
+  onClientRequest(ctx) {
     ctx.async.enabled = true
-    return { method: 'POST', path: '/v1/videos', body: { prompt: (ctx.body || {}).prompt } }
+    ctx.body = { prompt: (ctx.body || {}).prompt }
   },
-  afterCreate(ctx) {
-    return { jobId: (ctx.response.json || {}).task_id, status: 'queued' }
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      return { method: 'GET', url: ctx.provider.baseUrl + '/v1/videos/' + ctx.async.jobId }
+    }
+    return { method: 'POST', url: ctx.provider.baseUrl + '/v1/videos', body: ctx.body }
   },
-  beforePoll(ctx) {
-    return { method: 'GET', url: ctx.provider.baseUrl + '/v1/videos/' + ctx.async.jobId }
-  },
-  afterPoll(ctx) {
+  afterRequestUpstream(ctx) {
+    if (ctx.stage === 'create') return { jobId: (ctx.response.json || {}).task_id, status: 'queued' }
     return { status: 'in_progress', progress: 10 }
   }
 })`
@@ -286,13 +308,13 @@ const signedWebhookAdapter = `defineProvider({
     },
     pricing: { currency: 'USD', perRequest: 1 }
   }],
-  hooks: ['beforeRequest', 'onWebhook'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest', 'onUpstreamCallback'],
+  onClientRequest(ctx) {
     ctx.async.enabled = true
-    return { method: 'POST', path: '/v1/videos', body: { prompt: (ctx.body || {}).prompt } }
+    ctx.body = { prompt: (ctx.body || {}).prompt }
   },
-  onWebhook(ctx) {
-    return { status: 'completed', urls: ['https://cdn/s.mp4'], duration: 3 }
+  onUpstreamCallback(ctx) {
+    return { status: 'completed', urls: ['https://cdn/s.mp4'], duration: 3, settle: true }
   }
 })`
 
@@ -452,9 +474,8 @@ func (h *harness) waitJob(t *testing.T, id string, d time.Duration) *store.Async
 	return nil
 }
 
-
 // TestEndToEndTransparentAsyncCallbackURL: the callback address an adapter sees
-// on a transparent endpoint resolves to the adopted row.
+// on an image task resolves to the adopted row.
 func TestEndToEndTransparentAsyncCallbackURL(t *testing.T) {
 	src := `defineProvider({
   apiVersion: 1, id: 'ta', name: 'TA', baseUrl: '{{UPSTREAM}}',
@@ -464,20 +485,21 @@ func TestEndToEndTransparentAsyncCallbackURL(t *testing.T) {
     id: 'ta-a', kind: 'image',
     pricing: { currency: 'USD', perImage: { default: 0.5 } },
   }],
-  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream'],
+  onClientRequest(ctx) {
     ctx.async.enabled = true
-    return { method: 'POST', path: '/v1/images', body: { prompt: (ctx.body || {}).prompt, cb: ctx.async.callbackUrl } }
+    ctx.body = { prompt: (ctx.body || {}).prompt, cb: ctx.async.callbackUrl }
   },
-  afterCreate(ctx) {
-    return { jobId: (ctx.response.json || {}).task_id, status: 'queued' }
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      return { method: 'GET', url: ctx.provider.baseUrl + '/v1/images/' + ctx.async.jobId }
+    }
+    return { method: 'POST', url: ctx.provider.baseUrl + '/v1/images', body: ctx.body }
   },
-  beforePoll(ctx) {
-    return { method: 'GET', url: ctx.provider.baseUrl + '/v1/images/' + ctx.async.jobId }
-  },
-  afterPoll(ctx) {
+  afterRequestUpstream(ctx) {
     const d = ctx.response.json || {}
-    if (d.status === 'done') return { status: 'completed', urls: d.urls }
+    if (ctx.stage === 'create') return { jobId: d.task_id, status: 'queued' }
+    if (d.status === 'done') return { status: 'completed', urls: d.urls, settle: true }
     return { status: 'in_progress' }
   }
 })`
@@ -500,6 +522,17 @@ func TestEndToEndTransparentAsyncCallbackURL(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d %s", resp.StatusCode, body)
 	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil || created.ID == "" {
+		t.Fatalf("no task id: %s", body)
+	}
+	// The create request is the worker's; wait for it to reach the upstream.
+	waitFor(t, 5*time.Second, func() bool {
+		job, err := h.store.GetJob(context.Background(), created.ID)
+		return err == nil && job.JobID != ""
+	})
 	if !strings.HasPrefix(seen, "http://gateway.test/webhook/") {
 		t.Fatalf("adapter saw no callback url: %q", seen)
 	}

@@ -20,20 +20,21 @@ const probeVcubeAdapter = `defineProvider({
   models: [{ id: 'pv-a', kind: 'video',
     endpoints: [{ format: 'openai', path: '/v1/videos' }],
     pricing: { currency: 'CNY' } }],
-  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll', 'beforeSettle'],
-  beforeRequest(ctx) {
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream', 'beforeSettle'],
+  onClientRequest(ctx) {
     ctx.async.enabled = true;
     ctx.reserve = { micros: settle(ctx) };
-    return undefined;
   },
-  afterCreate(ctx) { return { jobId: 'u1', status: 'queued' } },
-  beforePoll(ctx) {
-    ctx.request.method = 'GET';
-    ctx.request.url = ctx.provider.baseUrl + '/v1/tasks/' + ctx.async.jobId;
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      return { method: 'GET', url: ctx.provider.baseUrl + '/v1/tasks/' + ctx.async.jobId };
+    }
+    return { method: 'POST', url: ctx.provider.baseUrl + '/v1/videos', body: ctx.body };
   },
-  afterPoll(ctx) {
+  afterRequestUpstream(ctx) {
+    if (ctx.stage === 'create') return { jobId: 'u1', status: 'queued' };
     const r = ctx.response.json || {};
-    if (r.status === 'done') return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'] };
+    if (r.status === 'done') return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'], settle: true };
     return { status: 'in_progress', progress: 50 };
   },
   beforeSettle(ctx) { return { micros: ctx.reserve.micros } }

@@ -200,6 +200,16 @@ func (m ModelSpec) UpstreamName() string {
 	return m.ID
 }
 
+// EffectiveEndpoints returns the endpoints to try in order. A hook-only model
+// (no declared endpoints) gets one synthetic entry so callers can iterate a
+// list unconditionally.
+func (m ModelSpec) EffectiveEndpoints() []Endpoint {
+	if len(m.Endpoints) > 0 {
+		return m.Endpoints
+	}
+	return []Endpoint{{Format: "openai", Name: "hooks"}}
+}
+
 // HeaderFilter is one allow/deny list.
 type HeaderFilter struct {
 	Allow []string `json:"allow,omitempty"`
@@ -248,16 +258,16 @@ func (s Spec) Weight() int {
 	return *s.DefaultWeight
 }
 
-// KnownHookNames is the closed set allowed in Spec.Hooks.
+// KnownHookNames is the closed set allowed in Spec.Hooks. selftest is a
+// load-time diagnostic and is never listed there.
 var KnownHookNames = map[string]bool{
-	"onRequestStart": true, "afterUsage": true, "onError": true, "beforeSettle": true,
-	"beforeRequest": true, "afterRequest": true,
-	"beforeResponse": true, "afterResponse": true,
-	"onStreamStart": true, "onStreamEvent": true, "onStreamEnd": true,
-	"beforeCreate": true, "afterCreate": true,
-	"beforePoll": true, "afterPoll": true,
-	"beforeContent": true, "afterContent": true,
-	"onWebhook": true,
+	"onClientRequest":       true,
+	"beforeRequestUpstream": true,
+	"afterRequestUpstream":  true,
+	"beforeResponseClient":  true,
+	"onUpstreamCallback":    true,
+	"beforeSettle":          true,
+	"onError":               true,
 }
 
 // ForbiddenModelFields are rejected at load time: aliases are a gateway

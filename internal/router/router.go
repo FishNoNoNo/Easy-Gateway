@@ -6,7 +6,6 @@ package router
 
 import (
 	"fmt"
-	"math/rand"
 	"sort"
 	"strings"
 	"sync"
@@ -193,41 +192,6 @@ func (r *Router) AllResolutions() []*Resolution {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PublicName < out[j].PublicName })
 	return out
-}
-
-// Pick chooses a candidate from one priority group by weight, skipping
-// candidates rejected by healthy. Weight 0 means fallback-only.
-func Pick(group []Candidate, healthy func(Candidate) bool, rnd *rand.Rand) (Candidate, bool) {
-	eligible := make([]Candidate, 0, len(group))
-	var zero []Candidate
-	for _, c := range group {
-		if healthy != nil && !healthy(c) {
-			continue
-		}
-		if c.Weight <= 0 {
-			zero = append(zero, c)
-			continue
-		}
-		eligible = append(eligible, c)
-	}
-	if len(eligible) == 0 {
-		if len(zero) > 0 {
-			return zero[rnd.Intn(len(zero))], true
-		}
-		return Candidate{}, false
-	}
-	total := 0
-	for _, c := range eligible {
-		total += c.Weight
-	}
-	n := rnd.Intn(total)
-	for _, c := range eligible {
-		n -= c.Weight
-		if n < 0 {
-			return c, true
-		}
-	}
-	return eligible[len(eligible)-1], true
 }
 
 // Version returns the snapshot build time (diagnostics).

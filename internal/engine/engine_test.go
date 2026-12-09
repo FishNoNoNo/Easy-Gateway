@@ -227,8 +227,8 @@ func TestDoHookRewritesRequest(t *testing.T) {
   models: [{ id: 'chat-h', kind: 'chat',
     endpoints: [{ format: 'openai', path: '/v1/chat/completions' }],
     pricing: { perRequest: 1 } }],
-  hooks: ['beforeRequest'],
-  beforeRequest(ctx) { return { path: '/rewritten' } }
+  hooks: ['beforeRequestUpstream'],
+  beforeRequestUpstream(ctx) { return { path: '/rewritten' } }
 })`
 	lp := buildProvider(t, "h", src, true)
 	eng := setup(t, map[string]*provider.LoadedProvider{"h": lp})

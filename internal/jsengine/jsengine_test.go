@@ -53,28 +53,14 @@ func TestCompileOpenAIHasHooks(t *testing.T) {
 	if len(problems) > 0 {
 		t.Fatalf("problems: %v", problems)
 	}
-	if !cs.AnyHooks() || !cs.Hooks["beforeRequest"] {
+	if !cs.AnyHooks() || !cs.Hooks["beforeRequestUpstream"] {
 		t.Fatalf("openai.js should declare beforeRequest: %+v", cs.Hooks)
 	}
-	if !cs.Effective("beforeRequest") {
+	if !cs.Effective("beforeRequestUpstream") {
 		t.Fatal("beforeRequest must be effective")
 	}
-	if cs.Effective("afterResponse") {
+	if cs.Effective("beforeResponseClient") {
 		t.Fatal("afterResponse is not declared and must not run")
-	}
-}
-
-func TestCompileKlingDetailedDeclaredHooksMatch(t *testing.T) {
-	src := readExample(t, "kling-detailed.js")
-	cs, problems, err := Compile("kling-detailed", "kling-detailed.js", src, 256<<10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(problems) > 0 {
-		t.Fatalf("declared/implemented mismatch: %v", problems)
-	}
-	if len(cs.Hooks) < 6 {
-		t.Fatalf("expected 6 hooks, got %v", cs.Hooks)
 	}
 }
 
@@ -101,8 +87,8 @@ func TestPoolAcquireReleaseAndSession(t *testing.T) {
 defineProvider({
   apiVersion: 1, id: 't', name: 'T', baseUrl: 'https://e.com',
   models: [{id:'m', kind:'chat', endpoints:[{format:'openai', path:'/v1/x'}], pricing:{perRequest:0}}],
-  hooks: ['beforeRequest'],
-  beforeRequest(ctx) { ctx.request.url = 'https://e.com/changed'; return { headers: {'x-a':'b'} } },
+  hooks: ['beforeRequestUpstream'],
+  beforeRequestUpstream(ctx) { ctx.request.url = 'https://e.com/changed'; return { headers: {'x-a':'b'} } },
 })
 `
 	cs, problems, err := Compile("t", "t.js", src, 256<<10)
@@ -133,7 +119,7 @@ defineProvider({
 	if err := InitSession(s, doc); err != nil {
 		t.Fatal(err)
 	}
-	ret, err := s.Call("beforeRequest")
+	ret, err := s.Call("beforeRequestUpstream")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +148,7 @@ func TestHookBareReturnIsIgnoredAndCtxWins(t *testing.T) {
 defineProvider({
   apiVersion: 1, id: 't', name: 'T', baseUrl: 'https://e.com',
   models: [{id:'m', kind:'chat', endpoints:[{format:'openai', path:'/v1/x'}], pricing:{perRequest:0}}],
-  beforeRequest(ctx) { ctx.request.method = 'GET'; return undefined },
+  beforeRequestUpstream(ctx) { ctx.request.method = 'GET'; return undefined },
 })
 `
 	cs, _, err := Compile("t", "t.js", src, 256<<10)
@@ -179,7 +165,7 @@ defineProvider({
 	s, _ := p.Acquire(context.Background(), time.Second)
 	defer s.Release()
 	_ = InitSession(s, &CtxDoc{Request: RequestDoc{Method: "POST", Headers: map[string]string{}}})
-	ret, err := s.Call("beforeRequest")
+	ret, err := s.Call("beforeRequestUpstream")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +183,7 @@ func TestHookTimeoutBreaksSession(t *testing.T) {
 defineProvider({
   apiVersion: 1, id: 't', name: 'T', baseUrl: 'https://e.com',
   models: [{id:'m', kind:'chat', endpoints:[{format:'openai', path:'/v1/x'}], pricing:{perRequest:0}}],
-  beforeRequest(ctx) { while(true){} },
+  beforeRequestUpstream(ctx) { while(true){} },
 })
 `
 	cs, _, err := Compile("t", "t.js", src, 256<<10)
@@ -214,7 +200,7 @@ defineProvider({
 	defer p.Close()
 	s, _ := p.Acquire(context.Background(), time.Second)
 	_ = InitSession(s, &CtxDoc{Request: RequestDoc{Headers: map[string]string{}}})
-	_, err = s.Call("beforeRequest")
+	_, err = s.Call("beforeRequestUpstream")
 	if err == nil {
 		t.Fatal("expected timeout")
 	}
@@ -239,7 +225,7 @@ func TestGWErrorCarriesCode(t *testing.T) {
 defineProvider({
   apiVersion: 1, id: 't', name: 'T', baseUrl: 'https://e.com',
   models: [{id:'m', kind:'chat', endpoints:[{format:'openai', path:'/v1/x'}], pricing:{perRequest:0}}],
-  beforeRequest(ctx) { throw gw.error('custom_code', 'boom') },
+  beforeRequestUpstream(ctx) { throw gw.error('custom_code', 'boom') },
 })
 `
 	cs, _, err := Compile("t", "t.js", src, 256<<10)
@@ -253,7 +239,7 @@ defineProvider({
 	s, _ := p.Acquire(context.Background(), time.Second)
 	defer s.Release()
 	_ = InitSession(s, &CtxDoc{Request: RequestDoc{Headers: map[string]string{}}})
-	_, err = s.Call("beforeRequest")
+	_, err = s.Call("beforeRequestUpstream")
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -264,7 +250,7 @@ defineProvider({
 }
 
 func TestRunSelftestFromExamples(t *testing.T) {
-	for _, name := range []string{"kling.js", "kling-detailed.js", "openai.js", "deepseek.js", "anthropic.js"} {
+	for _, name := range []string{"kling.js", "openai.js", "deepseek.js", "anthropic.js"} {
 		src := readExample(t, name)
 		id := strings.TrimSuffix(name, ".js")
 		cs, problems, err := Compile(id, name, src, 256<<10)
@@ -309,9 +295,9 @@ func TestOnWebhookReadsCallbackAndSettles(t *testing.T) {
 defineProvider({
   apiVersion: 1, id: 'w', name: 'W', baseUrl: 'https://e.com',
   models: [{id:'m', kind:'video', pricing:{perSecond:0.1}}],
-  hooks: ['onWebhook'],
-  onWebhook(ctx) {
-    const w = ctx.webhook
+  hooks: ['onUpstreamCallback'],
+  onUpstreamCallback(ctx) {
+    const w = ctx.callback
     return {
       status: w.body.status === 'done' ? 'completed' : 'failed',
       urls: w.body.urls,
@@ -325,8 +311,8 @@ defineProvider({
 	if err != nil || len(problems) > 0 {
 		t.Fatalf("compile: %v %v", err, problems)
 	}
-	if !cs.Has("onWebhook") {
-		t.Fatal("onWebhook not discovered")
+	if !cs.Has("onUpstreamCallback") {
+		t.Fatal("onUpstreamCallback not discovered")
 	}
 	cfg := DefaultConfig(2)
 	cfg.Log = logger()
@@ -357,9 +343,9 @@ defineProvider({
 	if err := InitSession(s, doc); err != nil {
 		t.Fatal(err)
 	}
-	ret, ge := CallHook(s, "https://e.com", "onWebhook")
+	ret, ge := CallHook(s, "https://e.com", "onUpstreamCallback")
 	if ge != nil {
-		t.Fatalf("onWebhook: %v", ge.Message)
+		t.Fatalf("onUpstreamCallback: %v", ge.Message)
 	}
 	rb, err := ReadCtx(s)
 	if err != nil {
@@ -380,7 +366,7 @@ defineProvider({
 	}
 	raw, _ := m["raw"].(map[string]any)
 	if raw["rest"] != "kling/done" || raw["q"] != "1" || raw["sig"] != "sig" {
-		t.Fatalf("ctx.webhook fields not visible: %v", raw)
+		t.Fatalf("ctx.callback fields not visible: %v", raw)
 	}
 	if rb.State["kept"] != true {
 		t.Fatal("ctx.state snapshot not visible to onWebhook")

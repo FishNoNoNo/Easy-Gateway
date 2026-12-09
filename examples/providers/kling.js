@@ -1,5 +1,15 @@
 /// <reference path="./easy-gateway.d.ts" />
-/** 可灵视频适配器示例；字段名与状态值以官方文档为准。 */
+/** 可灵视频适配器示例；字段名与状态值以官方文档为准。
+ *
+ * 生命周期只有七个钩子，阶段由 ctx.stage 区分：
+ *   onClientRequest      客户端请求进来（整理请求 / 预扣）
+ *   beforeRequestUpstream 每次打上游前（创建与轮询都在这里拼请求）
+ *   afterRequestUpstream  上游返回后（解析响应 / 声明任务 id / 结算信号）
+ *   beforeResponseClient  返回客户端前（整理响应体）
+ *   onUpstreamCallback    上游回调
+ *   beforeSettle          结算
+ *   onError               错误映射
+ */
 
 defineProvider({
   apiVersion: 1,
@@ -37,9 +47,10 @@ defineProvider({
     },
   ],
 
-  hooks: ['beforeRequest', 'afterCreate', 'beforePoll', 'afterPoll', 'beforeContent'],
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream', 'beforeResponseClient'],
 
-  beforeRequest(ctx) {
+  // 客户端请求：整理 body，并按预估时长预扣。
+  onClientRequest(ctx) {
     const b = ctx.body || {}
     const upstreamBody = {
       model_name: ctx.model.upstreamId,
@@ -60,55 +71,49 @@ defineProvider({
       reason: 'perSecond ' + unit + ' × ' + duration + 's',
     }
 
-    return { method: 'POST', path: '/v1/videos/text2video', body: upstreamBody }
+    ctx.body = upstreamBody
   },
 
-  // 返回 jobId = 声明异步
-  afterCreate(ctx) {
-    const d = ((ctx.response && ctx.response.json) || {}).data || {}
-    if (!d.task_id) throw gw.error('upstream_no_job_id', '创建响应里没有 data.task_id')
-    return {
-      jobId: d.task_id,
-      status: d.task_status === 'processing' ? 'in_progress' : 'queued',
-      progress: 0,
+  // 每次打上游前：创建与轮询都走这里，用 ctx.stage 分流。
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      if (!ctx.async || !ctx.async.jobId) throw gw.error('missing_job_id', 'poll 阶段还没有 jobId')
+      return {
+        method: 'GET',
+        url: ctx.request.baseUrl + '/v1/videos/text2video/' + encodeURIComponent(ctx.async.jobId),
+      }
     }
+    return { method: 'POST', path: '/v1/videos/text2video', body: ctx.body }
   },
 
-  beforePoll(ctx) {
-    if (!ctx.async || !ctx.async.jobId) throw gw.error('missing_job_id', 'poll 阶段还没有 jobId')
-    ctx.request.method = 'GET'
-    ctx.request.url =
-      ctx.request.baseUrl + '/v1/videos/text2video/' + encodeURIComponent(ctx.async.jobId)
-    return undefined
-  },
-
-  afterPoll(ctx) {
+  // 上游返回后：创建阶段取 jobId，轮询阶段映射状态。
+  afterRequestUpstream(ctx) {
     const d = ((ctx.response && ctx.response.json) || {}).data || {}
-    const st = d.task_status
 
+    if (ctx.stage === 'create') {
+      if (!d.task_id) throw gw.error('upstream_no_job_id', '创建响应里没有 data.task_id')
+      return { jobId: d.task_id, status: d.task_status === 'processing' ? 'in_progress' : 'queued' }
+    }
+
+    const st = d.task_status
     if (st === 'failed') {
       return {
         status: 'failed',
         error: { code: 'upstream_failed', message: d.task_status_msg || '视频生成失败' },
       }
     }
-
     if (st === 'submitted' || st === 'processing') {
       return {
         status: st === 'submitted' ? 'queued' : 'in_progress',
         progress: typeof d.progress === 'number' ? d.progress : undefined,
       }
     }
-
     // 上游状态字面量为 "succeed"。
     if (st === 'succeed' || st === 'succeeded') {
       const videos = (d.task_result && d.task_result.videos) || []
       const first = videos[0] || {}
       if (!first.url) {
-        return {
-          status: 'failed',
-          error: { code: 'upstream_no_output', message: '任务成功但未返回视频地址' },
-        }
+        return { status: 'failed', error: { code: 'upstream_no_output', message: '任务成功但未返回视频地址' } }
       }
       return {
         status: 'completed',
@@ -116,23 +121,26 @@ defineProvider({
         urls: [first.url],
         duration: toNumber(first.duration),
         size: first.width && first.height ? first.width + 'x' + first.height : undefined,
+        settle: true,
       }
     }
-
-    // 未知状态按进行中继续轮询。
     gw.log('warn', 'kling: 未知任务状态，继续轮询', { status: st, jobId: ctx.async.jobId })
     return { status: 'in_progress' }
   },
 
-  beforeContent(ctx) {
-    const urls = (ctx.async && ctx.async.urls) || []
-    if (!urls.length) throw gw.error('no_output', '任务尚未产出可下载的文件')
-    return {
-      url: urls[0],
-      headers: {},
-      filename: 'kling-' + ctx.async.jobId + '.mp4',
-      contentType: 'video/mp4',
+  // 返回客户端前：任务查询与产物下载都走这里。
+  beforeResponseClient(ctx) {
+    if (ctx.stage === 'content') {
+      const urls = (ctx.async && ctx.async.urls) || []
+      if (!urls.length) throw gw.error('no_output', '任务尚未产出可下载的文件')
+      return {
+        url: urls[0],
+        headers: {},
+        filename: 'kling-' + ctx.async.jobId + '.mp4',
+        contentType: 'video/mp4',
+      }
     }
+    return undefined
   },
 
   selftest() {

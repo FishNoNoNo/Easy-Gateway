@@ -120,7 +120,7 @@ func (a *Applier) Apply(ctx context.Context, spec *provider.Spec, km KeyMaterial
 		}
 		applyToken(req, spec.Auth, token)
 	case "aws_sigv4":
-		// Implemented by the adapter in afterRequest via host primitives.
+		// Signed by the adapter in beforeRequestUpstream via host primitives.
 		return nil
 	default:
 		return fmt.Errorf("unsupported auth type %q", spec.Auth.Type)
