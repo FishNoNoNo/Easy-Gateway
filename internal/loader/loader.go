@@ -23,15 +23,19 @@ import (
 
 // Config tunes the loader.
 type Config struct {
-	Dir          string
-	Registry     *provider.Registry
-	Store        *store.Store
-	Log          *slog.Logger
-	PoolSize     int
-	MaxFileSize  int
-	HookTimeout  time.Duration
-	StreamEvent  time.Duration
-	InstanceID   string
+	Dir         string
+	Registry    *provider.Registry
+	Store       *store.Store
+	Log         *slog.Logger
+	PoolSize    int
+	MaxFileSize int
+	HookTimeout time.Duration
+	StreamEvent time.Duration
+	InstanceID  string
+	// OnReload runs after every successful LoadAll, once the registry holds the
+	// new adapters. Adapter files are local state, so this is deliberately not
+	// broadcast to other instances: each one watches its own directory.
+	OnReload func()
 }
 
 // Loader loads and watches adapter files.
@@ -116,6 +120,11 @@ func (l *Loader) LoadAll(ctx context.Context) error {
 
 	if err := l.syncDatabase(ctx, loaded); err != nil {
 		l.cfg.Log.Warn("sync providers to database", "err", err)
+	}
+	// The registry now describes a different set of models, so anything derived
+	// from it (the router snapshot) has to be rebuilt before requests see it.
+	if l.cfg.OnReload != nil {
+		l.cfg.OnReload()
 	}
 	return nil
 }

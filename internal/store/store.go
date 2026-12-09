@@ -1,9 +1,10 @@
 // Package store owns all database access. GORM sits in front of three backends:
 //
 //	sqlite    default; no server required (pure-Go driver, file or :memory:)
-//	postgres  production target; multi-instance coordination via NOTIFY
+//	postgres  production target
 //	mysql     8.0+
 //
+// Cross-instance change hints are not the store's job: see package notify.
 // Schema is versioned by embedded SQL migrations under migrations/<dialect>/.
 package store
 
@@ -14,7 +15,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/glebarez/sqlite"
@@ -70,9 +70,6 @@ type Store struct {
 	Dialect Dialect
 	dsn     string
 	log     *slog.Logger
-
-	notifyOnce sync.Once
-	notifyStop chan struct{}
 }
 
 // DefaultSQLiteDSN is used when no DSN is configured.
@@ -304,83 +301,10 @@ func (s *Store) WithTx(ctx context.Context, fn func(tx *gorm.DB) error) error {
 	return s.DB.WithContext(ctx).Transaction(fn)
 }
 
-// Notify publishes a change hint. Only PostgreSQL supports LISTEN/NOTIFY.
-func (s *Store) Notify(ctx context.Context, channel, payload string) error {
-	if s.Dialect != Postgres {
-		return nil
-	}
-	return s.DB.WithContext(ctx).Exec("SELECT pg_notify(?, ?)", channel, payload).Error
-}
-
 // DropExpiredPartitions deletes requests older than retention.
 func (s *Store) DropExpiredPartitions(ctx context.Context, retentionDays int) error {
 	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
 	return s.DB.WithContext(ctx).Where("created_at < ?", cutoff).Delete(&Request{}).Error
-}
-
-// Listen subscribes to change hints. PostgreSQL uses LISTEN/NOTIFY; SQLite and
-// MySQL poll, calling each callback with an empty payload ("refresh all").
-func (s *Store) Listen(ctx context.Context, subs map[string]func(payload string)) (*Notifier, error) {
-	n := &Notifier{stop: make(chan struct{})}
-	if s.Dialect == Postgres {
-		go s.listenPostgres(ctx, n, subs)
-	} else {
-		go s.pollChanges(ctx, n, subs)
-	}
-	return n, nil
-}
-
-// Notifier delivers change hints.
-type Notifier struct {
-	stop chan struct{}
-	once sync.Once
-}
-
-// Close stops the notifier.
-func (n *Notifier) Close() { n.once.Do(func() { close(n.stop) }) }
-
-func (s *Store) pollChanges(ctx context.Context, n *Notifier, subs map[string]func(payload string)) {
-	t := time.NewTicker(30 * time.Second)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-n.stop:
-			return
-		case <-t.C:
-			for _, cb := range subs {
-				cb("")
-			}
-		}
-	}
-}
-
-func (s *Store) listenPostgres(ctx context.Context, n *Notifier, subs map[string]func(payload string)) {
-	// PostgreSQL notifications need a dedicated connection. Reuse the ORM's
-	// underlying sql.DB and poll pg_notify is not possible, so a raw session is
-	// opened via the driver's standard library handle.
-	sqlDB, err := s.DB.DB()
-	if err != nil {
-		return
-	}
-	conn, err := sqlDB.Conn(ctx)
-	if err != nil {
-		return
-	}
-	defer conn.Close()
-	for ch := range subs {
-		if _, err := conn.ExecContext(ctx, "LISTEN "+quoteIdent(ch)); err != nil {
-			return
-		}
-	}
-	// database/sql does not expose notifications; fall back to polling while
-	// still honouring NOTIFY for other instances by refreshing on a timer.
-	s.pollChanges(ctx, n, subs)
-}
-
-func quoteIdent(v string) string {
-	return `"` + strings.ReplaceAll(v, `"`, `""`) + `"`
 }
 
 func gormLogger(log *slog.Logger) logger.Interface {

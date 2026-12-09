@@ -28,6 +28,7 @@ import (
 	"github.com/easy-gateway/easy-gateway/internal/keypool"
 	"github.com/easy-gateway/easy-gateway/internal/loader"
 	"github.com/easy-gateway/easy-gateway/internal/logx"
+	"github.com/easy-gateway/easy-gateway/internal/notify"
 	"github.com/easy-gateway/easy-gateway/internal/provider"
 	"github.com/easy-gateway/easy-gateway/internal/retry"
 	"github.com/easy-gateway/easy-gateway/internal/router"
@@ -119,8 +120,10 @@ func run(resetAdmin bool) error {
 
 	registry := provider.NewRegistry()
 	rt := router.New()
+	bus := notify.New(instanceID, log)
 	keys := keypool.New(st, box, keypool.Config{
 		InstanceID: instanceID, Log: log, LeaseTTL: cfg.UpstreamTimeout + 30*time.Second,
+		Bus: bus,
 	})
 	breaker := retry.NewBreaker(retry.DefaultBreakerConfig())
 	bill, err := billing.NewService(st, log, "billing.wal")
@@ -134,6 +137,8 @@ func run(resetAdmin bool) error {
 		Dir: cfg.ProvidersDir, Registry: registry, Store: st, Log: log,
 		PoolSize: cfg.JSPoolSize, HookTimeout: cfg.JSHookTimeout, StreamEvent: cfg.JSStreamEventT,
 		InstanceID: instanceID, MaxFileSize: 256 << 10,
+		// Adapter files are local: rebuild the router here, do not broadcast.
+		OnReload: func() { admin.BuildRouter(ctx, st, registry, rt) },
 	})
 	if err := ld.LoadAll(ctx); err != nil {
 		return fmt.Errorf("load adapters: %w", err)
@@ -169,18 +174,20 @@ func run(resetAdmin bool) error {
 		_, _ = st.ExpireStaleJobs(ctx, 2*time.Hour)
 		_, _ = st.CleanupExpiredIdempotency(ctx)
 	})
-	notifier, err := st.Listen(ctx, map[string]func(string){
-		"eg_key_state": func(payload string) { keys.OnKeyStateNotification(ctx, payload) },
-		"eg_config": func(string) {
-			_ = keys.Reload(ctx, "")
-			admin.BuildRouter(ctx, st, registry, rt)
-		},
+	// Change hints: local subscribers always run; the transport decides whether
+	// peers hear about it (Redis if configured, else PostgreSQL, else polling).
+	bus.Subscribe(notify.TopicKeyState, func(payload string) {
+		keys.OnKeyStateNotification(ctx, payload)
 	})
-	if err != nil {
-		log.Warn("listen for notifications", "err", err)
-	} else {
-		defer notifier.Close()
-	}
+	bus.Subscribe(notify.TopicConfig, func(string) {
+		// Peer-only path: reload this instance from the store. BuildRouter is the
+		// pure rebuild; rebuildRouter would broadcast again.
+		_ = keys.Reload(ctx, "")
+		admin.BuildRouter(ctx, st, registry, rt)
+	})
+	cleanupNotify := setupNotifyTransport(cfg, bus, log)
+	defer cleanupNotify()
+	go bus.Run(ctx)
 
 	// One gin engine serves the client API, the admin API, health and the SPA.
 	r := gin.New()
@@ -203,7 +210,7 @@ func run(resetAdmin bool) error {
 
 	adminSrv := &admin.Server{
 		Store: st, Registry: registry, Router: rt, Loader: ld, Keys: keys,
-		Breaker: breaker, Billing: bill, Box: box, Log: log,
+		Breaker: breaker, Billing: bill, Box: box, Log: log, Bus: bus,
 		Pepper: cfg.GatewayKeyPepper,
 		TestKeySecret: secure.TestKeySecret(cfg.MasterKey),
 		Tokens: admin.DefaultTokenConfig(tokenSecret),
@@ -290,6 +297,38 @@ func run(resetAdmin bool) error {
 	transport.CloseIdleConnections()
 	log.Info("stopped")
 	return nil
+}
+
+// setupNotifyTransport installs the cross-instance transport chosen by
+// configuration and returns its cleanup. Every transport is optional: if one
+// cannot be built the bus keeps working locally and falls back to polling,
+// which is correct, only slower to converge.
+func setupNotifyTransport(cfg config.Config, bus *notify.Bus, log *slog.Logger) (cleanup func()) {
+	switch choice := cfg.NotifyChoice(); choice {
+	case "off":
+		log.Info("change notifications: local only", "backend", "off")
+	case "redis":
+		rt, err := notify.NewRedis(cfg.RedisURL, log)
+		if err != nil {
+			log.Warn("redis notification transport unavailable; falling back to polling",
+				"err", err)
+			bus.SetTransport(&notify.PollTransport{Interval: cfg.NotifyPollInterval})
+			return func() {}
+		}
+		bus.SetTransport(rt)
+		log.Info("change notifications: redis pub/sub")
+		return func() { _ = rt.Close() }
+	case "postgres":
+		pt := notify.NewPostgres(cfg.DBDSN, log)
+		bus.SetTransport(pt)
+		log.Info("change notifications: postgres listen/notify")
+		return func() { _ = pt.Close() }
+	default:
+		bus.SetTransport(&notify.PollTransport{Interval: cfg.NotifyPollInterval})
+		log.Info("change notifications: polling",
+			"interval", cfg.NotifyPollInterval.String())
+	}
+	return func() {}
 }
 
 // ensureBootstrapAdmin creates admin@localhost when no user exists yet.
