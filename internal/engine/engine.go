@@ -896,11 +896,7 @@ func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spe
 		costs.usage.Add(u)
 		costs.usage.PerRequest = 1
 		e.settle(ctx, cand, costs)
-		header := http.Header{}
-		for k, v := range filteredResponseHeaders(resp.Header, spec.HeaderRules) {
-			header[k] = []string{v}
-		}
-		return Result{Status: resp.StatusCode, Header: header, Body: body}, nil
+		return Result{Status: resp.StatusCode, Header: clientResponseHeader(spec, resp), Body: body}, nil
 	}
 
 	// Business-error detection (HTTP 200 but code != ok).
@@ -994,20 +990,36 @@ func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spe
 			outBody = b
 		}
 	}
-	header := http.Header{}
-	for k, v := range filteredResponseHeaders(resp.Header, spec.HeaderRules) {
-		header[k] = []string{v}
-	}
-	return Result{Status: resp.StatusCode, Header: header, Body: outBody}, nil
+	return Result{Status: resp.StatusCode, Header: clientResponseHeader(spec, resp), Body: outBody}, nil
 }
 
 func resultHeader(spec *provider.Spec, resp *http.Response) http.Header {
-	header := http.Header{"Content-Type": {"application/json"}}
-	for k, v := range filteredResponseHeaders(resp.Header, spec.HeaderRules) {
-		header[k] = []string{v}
-	}
+	header := clientResponseHeader(spec, resp)
 	header.Set("Content-Type", "application/json")
 	return header
+}
+
+// clientResponseHeader builds the header map sent to the client from the
+// upstream response. The body may no longer be the upstream bytes (adapter
+// shaping, anthropic conversion), so body-framing headers would describe the
+// wrong length; the HTTP server recomputes them from what is actually written.
+func clientResponseHeader(spec *provider.Spec, resp *http.Response) http.Header {
+	header := http.Header{}
+	for k, v := range filteredResponseHeaders(resp.Header, spec.HeaderRules) {
+		if isBodyFramingHeader(k) {
+			continue
+		}
+		header[k] = []string{v}
+	}
+	return header
+}
+
+func isBodyFramingHeader(name string) bool {
+	switch http.CanonicalHeaderKey(name) {
+	case "Content-Length", "Transfer-Encoding":
+		return true
+	}
+	return false
 }
 
 // classifyStatus builds a classified error and lets onError refine it.

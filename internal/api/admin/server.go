@@ -1383,14 +1383,7 @@ func (s *Server) handlePlaygroundStream(c *gin.Context) {
 	}
 	defer resp.Body.Close()
 
-	for k, vv := range resp.Header {
-		if strings.EqualFold(k, "Content-Length") || strings.EqualFold(k, "Connection") {
-			continue
-		}
-		for _, v := range vv {
-			c.Writer.Header().Add(k, v)
-		}
-	}
+	copyProxyHeaders(c, resp)
 	c.Status(resp.StatusCode)
 
 	buf := make([]byte, 32*1024)
@@ -1441,13 +1434,31 @@ func (s *Server) proxyPlayground(c *gin.Context, method, path string, body []byt
 		return
 	}
 	defer resp.Body.Close()
+	copyProxyHeaders(c, resp)
+	c.Status(resp.StatusCode)
+	_, _ = io.Copy(c.Writer, resp.Body)
+}
+
+// copyProxyHeaders forwards the upstream response headers to the client. Body
+// framing headers are dropped: the downstream body is written separately, and
+// a stale Content-Length would truncate or overrun it.
+func copyProxyHeaders(c *gin.Context, resp *http.Response) {
 	for k, vv := range resp.Header {
+		if dropProxyHeader(k) {
+			continue
+		}
 		for _, v := range vv {
 			c.Writer.Header().Add(k, v)
 		}
 	}
-	c.Status(resp.StatusCode)
-	_, _ = io.Copy(c.Writer, resp.Body)
+}
+
+func dropProxyHeader(name string) bool {
+	switch http.CanonicalHeaderKey(name) {
+	case "Content-Length", "Transfer-Encoding", "Connection":
+		return true
+	}
+	return false
 }
 
 // handlePlaygroundProxy forwards one call to the gateway's /v1 surface.
@@ -1495,11 +1506,7 @@ func (s *Server) handlePlaygroundProxy(c *gin.Context) {
 		return
 	}
 	defer resp.Body.Close()
-	for k, vv := range resp.Header {
-		for _, v := range vv {
-			c.Writer.Header().Add(k, v)
-		}
-	}
+	copyProxyHeaders(c, resp)
 	c.Status(resp.StatusCode)
 	_, _ = io.Copy(c.Writer, resp.Body)
 }
