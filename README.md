@@ -178,6 +178,7 @@ EG_ADMIN_BOOTSTRAP_PASSWORD=my-new-password ./egw --reset-admin
 | `EG_JOB_WORKERS` | `8` | 异步任务轮询并发数（单一领取循环 + 有界并发池） |
 | `EG_RETENTION_REQUESTS_DAYS` | `90` | 调用记录保留天数 |
 | `EG_CALLBACK_BASE` | 由 `EG_LISTEN` 推导 | 异步任务回调地址前缀 |
+| `EG_SELF_URL` | 同 `EG_CALLBACK_BASE` | 后台游乐场自调 `/v1` 的地址；默认内网直连，不走请求 Host（见下） |
 | `EG_NOTIFY_BACKEND` | `auto` | 跨实例变更通知：`auto` / `redis` / `postgres` / `poll` / `off` |
 | `EG_REDIS_URL` | 空 | 设置后启用 Redis Pub/Sub（可选增强，非必需） |
 | `EG_NOTIFY_POLL_INTERVAL_SECONDS` | `30` | 轮询兜底周期 |
@@ -250,6 +251,12 @@ POST /v1/raw/{provider}/{path...}
 
 `/v1/images/generations` 与 `/v1/videos` 是同一套任务入口：适配器声明异步时返回任务对象，
 客户端用 `{id}` 查询、用 `/content` 取产物；没声明时一次请求直接返回上游响应。
+
+> **反向代理后部署**：后台「游乐场」调用的是本进程自己的 `/v1`，默认用 `EG_LISTEN`
+> 的内网地址，**不使用请求的 Host**。若前面有终止 TLS 的代理，http 访问公网域名通常会被
+> 301 到 https，转发出去的 POST 会被重放成 GET：日志表现为一条 `GET /v1/... 404` 紧跟一条
+> `POST /api/playground/proxy 404`。只有在本进程监听地址无法自连时，才需要用
+> `EG_SELF_URL` 指定一个内网可达的地址。
 
 运维端点：
 
