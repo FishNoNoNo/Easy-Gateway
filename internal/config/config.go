@@ -78,7 +78,7 @@ func Default() Config {
 		StreamIdle:         120 * time.Second,
 		HeartbeatInterval:  15 * time.Second,
 		JSPoolSize:         PoolSize(runtime.GOMAXPROCS(0)),
-		JSHookTimeout:      50 * time.Millisecond,
+		JSHookTimeout:      200 * time.Millisecond,
 		JSStreamEventT:     5 * time.Millisecond,
 		BodyLimitJSON:      32 << 20,
 		BodyLimitMultipart: 200 << 20,
