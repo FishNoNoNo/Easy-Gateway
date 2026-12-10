@@ -210,9 +210,10 @@ func run(resetAdmin bool) error {
 	adminSrv := &admin.Server{
 		Store: st, Registry: registry, Router: rt, Loader: ld, Keys: keys,
 		Breaker: breaker, Billing: bill, Box: box, Log: log, Bus: bus,
-		Pepper: cfg.GatewayKeyPepper,
+		Pepper:        cfg.GatewayKeyPepper,
 		TestKeySecret: secure.TestKeySecret(cfg.MasterKey),
-		Tokens: admin.DefaultTokenConfig(tokenSecret),
+		SelfURL:       selfURL(cfg),
+		Tokens:        admin.DefaultTokenConfig(tokenSecret),
 	}
 	adminSrv.Routes(r)
 
@@ -460,6 +461,20 @@ func callbackBase(cfg config.Config) string {
 		host = "127.0.0.1"
 	}
 	return "http://" + net.JoinHostPort(host, port)
+}
+
+// selfURL is the base URL the admin playground uses for its own /v1 calls.
+//
+// It deliberately does not use the inbound Host header: behind a TLS edge that
+// host only serves https, and its http listener answers with a 301 to https,
+// which the client replays as a GET and the request dies on a 404. The
+// playground must talk to this process directly, so it is the listen address,
+// with a wildcard bind mapped to loopback.
+func selfURL(cfg config.Config) string {
+	if base := os.Getenv("EG_SELF_URL"); base != "" {
+		return base
+	}
+	return callbackBase(cfg)
 }
 
 func isLoopback(addr string) bool {

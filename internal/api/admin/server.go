@@ -32,20 +32,26 @@ import (
 
 // Server is the admin HTTP surface.
 type Server struct {
-	Store      *store.Store
-	Registry   *provider.Registry
-	Router     *router.Router
-	Loader     *loader.Loader
-	Keys       *keypool.Selector
-	Breaker    *retry.Breaker
-	Billing    *billing.Service
-	Box        *secure.Box
-	Log        *slog.Logger
-	Bus        *notify.Bus
-	Pepper     string
+	Store    *store.Store
+	Registry *provider.Registry
+	Router   *router.Router
+	Loader   *loader.Loader
+	Keys     *keypool.Selector
+	Breaker  *retry.Breaker
+	Billing  *billing.Service
+	Box      *secure.Box
+	Log      *slog.Logger
+	Bus      *notify.Bus
+	Pepper   string
 	// TestKeySecret authenticates playground calls to /v1.
 	TestKeySecret []byte
-	AllowedIPs    []string
+	// SelfURL is the base URL the playground uses to reach this process's own
+	// /v1 surface. It must point at an address the gateway listens on directly
+	// (loopback or the container's own host), never at the public host: an edge
+	// that terminates TLS typically 301-redirects plain http to https, and the
+	// client would replay the POST as a GET.
+	SelfURL    string
+	AllowedIPs []string
 	// Tokens holds the signing secret and the access/refresh lifetimes.
 	Tokens TokenConfig
 }
@@ -485,10 +491,10 @@ func (s *Server) pluginBaseURL(ctx context.Context, pluginID string) (base strin
 
 // pluginModelView is one model an adapter file declares.
 type pluginModelView struct {
-	ID         string             `json:"id"`
-	UpstreamID string             `json:"upstream_id"`
-	Kind       string             `json:"kind"`
-	Caps       map[string]bool    `json:"caps,omitempty"`
+	ID         string              `json:"id"`
+	UpstreamID string              `json:"upstream_id"`
+	Kind       string              `json:"kind"`
+	Caps       map[string]bool     `json:"caps,omitempty"`
 	Endpoints  []provider.Endpoint `json:"endpoints,omitempty"`
 }
 
@@ -1374,9 +1380,10 @@ func (s *Server) handlePlaygroundStream(c *gin.Context) {
 		writeErr(c, err)
 		return
 	}
+	target := s.selfCall(c, body.Path)
 
 	req, err := http.NewRequestWithContext(c.Request.Context(), "POST",
-		"http://"+c.Request.Host+body.Path, bytes.NewReader(body.Payload))
+		target, bytes.NewReader(body.Payload))
 	if err != nil {
 		writeJSON(c, 500, map[string]string{"error": err.Error()})
 		return
@@ -1433,7 +1440,8 @@ func (s *Server) proxyPlayground(c *gin.Context, method, path string, body []byt
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(c.Request.Context(), method, "http://"+c.Request.Host+path, reader)
+	req, err := http.NewRequestWithContext(c.Request.Context(), method,
+		s.selfCall(c, path), reader)
 	if err != nil {
 		writeJSON(c, 500, map[string]string{"error": err.Error()})
 		return
@@ -1451,6 +1459,20 @@ func (s *Server) proxyPlayground(c *gin.Context, method, path string, body []byt
 	copyProxyHeaders(c, resp)
 	c.Status(resp.StatusCode)
 	_, _ = io.Copy(c.Writer, resp.Body)
+}
+
+// selfCall is the absolute URL the playground uses to call this process's own
+// /v1 surface. It is never derived from the inbound Host header: behind a TLS
+// edge that host only answers over https, and its http listener 301-redirects
+// to https, which turns the forwarded POST into a GET and yields a confusing
+// 404. SelfURL is the address this process actually serves on.
+func (s *Server) selfCall(c *gin.Context, path string) string {
+	if s.SelfURL != "" {
+		return strings.TrimSuffix(s.SelfURL, "/") + path
+	}
+	// Not configured (tests, embedded use): fall back to the inbound host. This
+	// is only correct when that host reaches this process directly.
+	return "http://" + c.Request.Host + path
 }
 
 // copyProxyHeaders forwards the upstream response headers to the client. Body
@@ -1504,8 +1526,8 @@ func (s *Server) handlePlaygroundProxy(c *gin.Context) {
 		return
 	}
 
-	url := "http://" + c.Request.Host + body.Path
-	req, err := http.NewRequestWithContext(c.Request.Context(), "POST", url, bytes.NewReader(body.Payload))
+	target := s.selfCall(c, body.Path)
+	req, err := http.NewRequestWithContext(c.Request.Context(), "POST", target, bytes.NewReader(body.Payload))
 	if err != nil {
 		writeJSON(c, 500, map[string]string{"error": err.Error()})
 		return
