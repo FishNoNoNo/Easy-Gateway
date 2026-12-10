@@ -11,8 +11,9 @@ import (
 	"github.com/easy-gateway/easy-gateway/internal/store"
 )
 
-// This file owns the artifact stage: resolving what URL the client downloads
-// and proxying it when the adapter asks for bytes.
+// This file owns the artifact stage: the worker resolving what URL to store,
+// and fetching bytes when the adapter asks the gateway to proxy them. A client
+// /content call runs its hooks in the ingress handler, not here.
 
 // ContentTarget is the artifact the content stage resolved.
 type ContentTarget struct {
@@ -21,54 +22,6 @@ type ContentTarget struct {
 	Filename    string
 	ContentType string
 	Binary      bool
-}
-
-// Content asks the adapter where a task's artifact lives:
-//
-//	onClientRequest → beforeResponseClient
-//
-// The hook answers with { url, headers?, filename?, contentType?, binary? }.
-// ok is false when the adapter has no hooks or produced no target, in which
-// case the caller falls back to the stored result URLs.
-func (r *Runner) Content(ctx context.Context, job *store.AsyncJob, client *jsengine.ClientDoc) (*ContentTarget, bool) {
-	lp, ok := r.cfg.Registry.Get(job.PluginID)
-	if !ok || lp.Spec == nil || !lp.HasHooks {
-		return nil, false
-	}
-	model, found := findModel(lp.Spec, job.ModelID)
-	if !found {
-		return nil, false
-	}
-	sess, err := acquire(lp)
-	if err != nil {
-		return nil, false
-	}
-	defer sess.Release()
-
-	spec := r.providerSpec(ctx, lp, job.ProviderID)
-	doc := r.taskCtxDoc(job, model, jsengine.StageContent)
-	if client != nil {
-		doc.Client = client
-	}
-	if err := jsengine.InitSession(sess, doc); err != nil {
-		return nil, false
-	}
-	if _, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookClientRequest); ge != nil {
-		r.cfg.Log.Warn("onClientRequest (content)", "job", job.ID, "err", ge.Message)
-		return nil, false
-	}
-	ret, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookBeforeResponse)
-	if ge != nil {
-		r.cfg.Log.Warn("beforeResponseClient (content)", "job", job.ID, "err", ge.Message)
-		return nil, false
-	}
-	if c := jsengine.ContentOf(ret); c != nil {
-		return &ContentTarget{
-			URL: c.URL, Headers: c.Headers, Filename: c.Filename,
-			ContentType: c.ContentType, Binary: c.Binary,
-		}, true
-	}
-	return nil, true
 }
 
 // OpenContent fetches a binary artifact. The caller must close the body.
@@ -95,12 +48,26 @@ func (r *Runner) OpenContent(ctx context.Context, target *ContentTarget) (*http.
 	return resp, nil
 }
 
-// resolveContent runs the content stage and stores the single artifact URL it
-// resolved, if any.
+// resolveContent runs the content stage for the worker: the upstream answer
+// marked artifacts the client cannot use directly, so the adapter's content
+// hook turns them into a URL worth storing.
+//
+// There is no client request here, so onClientRequest does not run;
+// beforeResponseClient runs once.
 func (r *Runner) resolveContent(ctx context.Context, job *store.AsyncJob) {
-	target, ok := r.Content(ctx, job, nil)
-	if !ok || target.URL == "" {
+	tc := r.OpenTaskCtx(ctx, job, nil, jsengine.StageContent)
+	defer tc.Close()
+	if !tc.HasHooks() {
 		return
 	}
-	job.Result, _ = json.Marshal(map[string]any{"urls": []string{target.URL}})
+	tc.SetResponse(upstreamResponseOf(job.Result))
+	ret, ge := tc.Respond()
+	if ge != nil {
+		return
+	}
+	cd := jsengine.ContentOf(ret)
+	if cd == nil || cd.URL == "" {
+		return
+	}
+	job.Result, _ = json.Marshal(map[string]any{"urls": []string{cd.URL}})
 }

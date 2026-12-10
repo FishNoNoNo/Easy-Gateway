@@ -19,7 +19,7 @@ func TestJobKindComesFromSnapshot(t *testing.T) {
 	if got := r.jobKind(job); got != "video" {
 		t.Fatalf("jobKind = %q, want video from the snapshot", got)
 	}
-	if body := r.canonicalTask(job, ""); body["object"] != "video" {
+	if body := r.ResponseBody(job, ""); body["object"] != "video" {
 		t.Fatalf("object = %v, want video", body["object"])
 	}
 }
@@ -31,7 +31,7 @@ func TestCanonicalTaskShape(t *testing.T) {
 		ID: "j2", CtxSnapshot: snap, PublicModel: "img-a", Status: "completed",
 		Result: json.RawMessage(`{"urls":["https://cdn/a.png","https://cdn/b.png"]}`),
 	}
-	body := (&Runner{}).canonicalTask(job, "img-a")
+	body := (&Runner{}).ResponseBody(job, "img-a")
 	if body["object"] != "image" {
 		t.Fatalf("object = %v, want image", body["object"])
 	}
