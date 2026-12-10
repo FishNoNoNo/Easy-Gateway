@@ -10,104 +10,158 @@ import (
 	"github.com/easy-gateway/easy-gateway/internal/store"
 )
 
-// This file owns everything a client call sees when it reads a task:
-// GET /v1/{kind}/{id} and POST /v1/{kind} both go through Render.
-
-// Render produces the client body for a stored task. PublicModel is the name
-// the task was created under.
-func (r *Runner) Render(ctx context.Context, jobID string) (int, []byte, *protocol.GatewayError) {
-	job, err := r.cfg.Store.GetJob(ctx, jobID)
-	if err != nil {
-		return 0, nil, protocol.NewError(protocol.ClassGateway, "job_lookup", err.Error())
-	}
-	if job.Status == string(protocol.JobFailed) {
-		var e struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		}
-		_ = json.Unmarshal(job.Error, &e)
-		ge := protocol.NewError(protocol.ClassUpstream, orDefault(e.Code, "upstream_failed"),
-			orDefault(e.Message, "upstream task failed")).WithScope(protocol.ScopeUpstream)
-		return 0, nil, ge
-	}
-	return r.RenderTask(ctx, job, nil, r.canonicalTask(job, job.PublicModel))
-}
-
-// RenderTaskFor renders a stored task for one client call.
-func (r *Runner) RenderTaskFor(ctx context.Context, job *store.AsyncJob, client *jsengine.ClientDoc, model string) (int, []byte, *protocol.GatewayError) {
-	return r.RenderTask(ctx, job, client, r.canonicalTask(job, model))
-}
-
-// RenderTask renders a stored task for one client call:
+// This file assembles response bodies and runs the client-facing hooks. It
+// does not decide when they run: the handler that owns one client request
+// calls them in order, so the sequence is visible at the call site.
 //
-//	onClientRequest → beforeResponseClient
-//
-// The canonical task object is the default body; beforeResponseClient may
-// replace or extend it.
-func (r *Runner) RenderTask(ctx context.Context, job *store.AsyncJob, client *jsengine.ClientDoc, fallback map[string]any) (int, []byte, *protocol.GatewayError) {
-	body, ge := r.renderFor(ctx, job, client, fallback)
-	if ge != nil {
-		return 0, nil, ge
+//	POST     : Intake → reserve → rows → ResponseBody → Respond
+//	GET      : Intake → ResponseBody → Respond
+//	/content : Intake → Respond (URL? download : ResponseBody + patch)
+
+// ResponseBody is the gateway's task object: the default client body for a
+// stored task. No hooks run here.
+func (r *Runner) ResponseBody(job *store.AsyncJob, model string) map[string]any {
+	if model == "" {
+		model = job.PublicModel
 	}
-	b, err := json.Marshal(body)
-	if err != nil {
-		return 0, nil, protocol.NewError(protocol.ClassGateway, "render_body", err.Error())
+	out := map[string]any{
+		"id": job.ID, "object": taskObject(r.jobKind(job)), "model": model,
+		"created_at": job.CreatedAt.Unix(), "status": job.Status,
+		"progress": job.Progress, "duration": job.Duration,
 	}
-	return 200, b, nil
+	if job.Size != "" {
+		out["size"] = job.Size
+	}
+	if urls := resultURLs(job.Result); len(urls) > 0 {
+		out["result"] = urls
+	}
+	if e := jobError(job.Error); e != nil {
+		out["error"] = e
+	}
+	if job.FinishedAt != nil {
+		out["finished_at"] = job.FinishedAt.Unix()
+	}
+	return out
 }
 
-// renderFor mounts the job's ctx, overlays the live task state and the calling
-// client, then runs the client-facing hooks.
-func (r *Runner) renderFor(ctx context.Context, job *store.AsyncJob, client *jsengine.ClientDoc, fallback map[string]any) (any, *protocol.GatewayError) {
+// MergeBody overlays a response patch on the default body. A nil patch leaves
+// the body untouched; the gateway's own fields survive unless the patch names
+// them.
+func MergeBody(body map[string]any, patch any) map[string]any {
+	m, ok := patch.(map[string]any)
+	if !ok || m == nil {
+		return body
+	}
+	for k, v := range m {
+		body[k] = v
+	}
+	return body
+}
+
+// MarshalBody encodes a client body.
+func MarshalBody(body any) ([]byte, error) {
+	return json.Marshal(body)
+}
+
+// taskResultJSON is what a worker stores in result_json: artifacts, size, the
+// answer that produced them, and the usage the adapter reported.
+func taskResultJSON(urls []string, size string, resp *jsengine.ResponseDoc, usage *protocol.Usage) json.RawMessage {
+	out := map[string]any{"urls": urls, "size": size}
+	if resp != nil {
+		out["response"] = resp
+	}
+	if usage != nil && !usage.IsZero() {
+		out["usage"] = usage
+	}
+	b, _ := json.Marshal(out)
+	return b
+}
+
+// TaskCtx is the ctx of one hook invocation on a stored task. The handler opens
+// it with the stage it is answering, runs the hooks it wants, and closes it.
+// Nothing runs implicitly.
+type TaskCtx struct {
+	sess *jsengine.Session
+	spec *provider.Spec
+	r    *Runner
+	job  *store.AsyncJob
+}
+
+// OpenTaskCtx mounts a task's ctx for one client request. sess is nil when the
+// provider has no hooks, in which case every hook call is a no-op.
+func (r *Runner) OpenTaskCtx(ctx context.Context, job *store.AsyncJob, client *jsengine.ClientDoc, stage string) *TaskCtx {
+	tc := &TaskCtx{r: r, job: job}
 	lp, ok := r.cfg.Registry.Get(job.PluginID)
 	if !ok || lp.Spec == nil || !lp.HasHooks {
-		return fallback, nil
+		return tc
 	}
 	model, found := findModel(lp.Spec, job.ModelID)
 	if !found {
-		return fallback, nil
+		return tc
 	}
 	sess, err := acquire(lp)
 	if err != nil {
-		r.cfg.Log.Warn("render task", "job", job.ID, "err", err)
-		return fallback, nil
+		r.cfg.Log.Warn("task ctx", "job", job.ID, "err", err)
+		return tc
 	}
-	defer sess.Release()
-
-	spec := r.providerSpec(ctx, lp, job.ProviderID)
-	doc := r.taskCtxDoc(job, model, jsengine.StageQuery)
+	doc := r.taskCtxDoc(job, model, stage)
 	if client != nil {
 		doc.Client = client
 	}
 	if err := jsengine.InitSession(sess, doc); err != nil {
-		return nil, nil
+		sess.Release()
+		return tc
 	}
-	// The client may reshape its request before the response is built; on a
-	// query there is nothing upstream to send, so only its body is read back.
-	if _, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookClientRequest); ge != nil {
-		return nil, ge
-	}
-	ret, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookBeforeResponse)
-	if ge != nil {
-		return nil, ge
-	}
-	if m, ok := ret.(map[string]any); ok && m != nil {
-		body := make(map[string]any, len(fallback)+len(m))
-		for k, v := range fallback {
-			body[k] = v
-		}
-		for k, v := range m {
-			body[k] = v
-		}
-		return body, nil
-	}
-	return fallback, nil
+	tc.sess, tc.spec = sess, r.providerSpec(ctx, lp, job.ProviderID)
+	return tc
 }
 
-// taskCtxDoc rebuilds a task's ctx for a client-facing call (query, content,
-// settle). It carries the frozen create-time ctx plus the live row state.
+// Close releases the JS session. Safe on a ctx with no session.
+func (tc *TaskCtx) Close() {
+	if tc.sess != nil {
+		tc.sess.Release()
+		tc.sess = nil
+	}
+}
+
+// HasHooks reports whether the provider runs JS, so a caller can skip work that
+// only matters with a session.
+func (tc *TaskCtx) HasHooks() bool { return tc.sess != nil }
+
+// Intake runs onClientRequest. Call it once per client request, when the
+// request arrives.
+func (tc *TaskCtx) Intake() *protocol.GatewayError {
+	if tc.sess == nil {
+		return nil
+	}
+	if _, ge := jsengine.CallHook(tc.sess, tc.spec.BaseURL, jsengine.HookClientRequest); ge != nil {
+		return ge
+	}
+	return nil
+}
+
+// SetResponse exposes an upstream answer to the response hook.
+func (tc *TaskCtx) SetResponse(resp *jsengine.ResponseDoc) {
+	if tc.sess != nil && resp != nil {
+		_ = tc.sess.SetCtxField("response", resp)
+	}
+}
+
+// Respond runs beforeResponseClient and returns its raw patch. For a content
+// stage the patch is an artifact target instead of a body patch; use ContentOf
+// to read it.
+func (tc *TaskCtx) Respond() (any, *protocol.GatewayError) {
+	if tc.sess == nil {
+		return nil, nil
+	}
+	return jsengine.CallHook(tc.sess, tc.spec.BaseURL, jsengine.HookBeforeResponse)
+}
+
+// taskCtxDoc rebuilds a task's ctx for one hook invocation. It carries the
+// frozen create-time ctx plus the live row state, with the stage of the call in
+// flight overriding whatever the snapshot recorded.
 func (r *Runner) taskCtxDoc(job *store.AsyncJob, model provider.ModelSpec, stage string) *jsengine.CtxDoc {
-	doc := &jsengine.CtxDoc{Stage: stage, Kind: string(model.Kind)}
+	doc := &jsengine.CtxDoc{Kind: string(model.Kind)}
 	if snap := decodeJobSnapshot(job); snap != nil {
 		jsengine.ApplySnapshot(doc, snap.Snapshot)
 	}
@@ -130,18 +184,4 @@ func (r *Runner) taskCtxDoc(job *store.AsyncJob, model provider.ModelSpec, stage
 		doc.Pricing = pricing
 	}
 	return doc
-}
-
-// taskResultJSON is what a worker stores in result_json: artifacts, size, the
-// answer that produced them, and the usage the adapter reported.
-func taskResultJSON(urls []string, size string, resp *jsengine.ResponseDoc, usage *protocol.Usage) json.RawMessage {
-	out := map[string]any{"urls": urls, "size": size}
-	if resp != nil {
-		out["response"] = resp
-	}
-	if usage != nil && !usage.IsZero() {
-		out["usage"] = usage
-	}
-	b, _ := json.Marshal(out)
-	return b
 }

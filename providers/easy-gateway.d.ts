@@ -7,8 +7,8 @@
  *
  * 七个钩子，按"谁在发起"分成两层：
  *
- *   客户端层（一次客户端调用各一次）
- *     onClientRequest      请求进来，整理请求 / 预扣
+ *   客户端层（一个客户端请求各一次）
+ *     onClientRequest      请求刚到达，整理请求 / 预扣（每个请求只跑一次）
  *     beforeResponseClient 返回客户端前，整理响应体
  *   上游层（每次打上游各一次）
  *     beforeRequestUpstream 打上游前，整理请求体
@@ -64,9 +64,9 @@ declare type HookName =
   | 'beforeSettle'
   | 'onError'
 
-/** ctx.stage：当前这次调用处于哪一段。 */
+/** ctx.stage：当前这次调用处于哪一段。由入口决定，适配器只读。 */
 declare type Stage =
-  /** 任务式入口：worker 发出第一次上游请求 */
+  /** POST 任务的收尾渲染（intake 已在该 POST 里跑过；第一次上游请求由 worker 稍后发出） */
   | 'create'
   /** 普通入口：一次上游请求就是答案 */
   | 'sync'
@@ -74,7 +74,7 @@ declare type Stage =
   | 'query'
   /** worker 轮询上游 */
   | 'poll'
-  /** 客户端下载任务产物 */
+  /** 解析任务产物（客户端下载，或 worker 结算前自行解析） */
   | 'content'
   /** 上游回调 */
   | 'callback'
@@ -413,8 +413,11 @@ declare interface ProviderSpec {
 
   // ---- 客户端层 ----
   /**
-   * 客户端请求进来。ctx.body 是本次客户端请求体；返回 { body } 或就地改
-   * ctx.body 都能生效。任务式入口在这里写 ctx.reserve 预扣。
+   * 客户端请求刚到达时跑，每个客户端请求只跑一次。ctx.body 是本次客户端请求体；
+   * 返回 { body } 或就地改 ctx.body 都能生效。任务式入口在这里写 ctx.reserve 预扣。
+   *
+   * 不跑的场合：POST 任务的收尾渲染（stage='create' 时 intake 已在创建时跑过），
+   * 以及 worker 自己解析产物（没有客户端请求）。
    */
   onClientRequest?(ctx: Ctx): { body?: any } | void
   /**

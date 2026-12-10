@@ -353,6 +353,104 @@ func TestEndToEndNeedsContentResolvedByPollWorker(t *testing.T) {
 	}
 }
 
+// stageAwareAdapter records the stage every client-facing hook ran under, so a
+// test can prove POST renders as create, GET as query, and that
+// onClientRequest runs once per client request.
+const stageAwareAdapter = `defineProvider({
+  apiVersion: 1, id: 'sa', name: 'SA', baseUrl: '{{UPSTREAM}}',
+  auth: { type: 'bearer' },
+  asyncDefaults: { intervalMs: 20, maxIntervalMs: 50, timeoutMs: 20000 },
+  models: [{ id: 'sa-a', kind: 'video', pricing: { currency: 'USD', perSecond: 0.1 } }],
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream', 'beforeResponseClient'],
+  onClientRequest(ctx) {
+    ctx.async.enabled = true
+    // Each run appends a marker, so a second run on the same POST shows up.
+    ctx.state.intake = (ctx.state.intake || []).concat(ctx.stage)
+  },
+  beforeRequestUpstream(ctx) {
+    if (ctx.stage === 'poll') {
+      return { method: 'GET', url: ctx.provider.baseUrl + '/v1/videos/' + encodeURIComponent(ctx.async.jobId) }
+    }
+    return { method: 'POST', url: ctx.provider.baseUrl + '/v1/videos', body: ctx.body }
+  },
+  afterRequestUpstream(ctx) {
+    const d = ctx.response.json || {}
+    if (ctx.stage === 'create') return { jobId: d.task_id, status: 'queued' }
+    if (d.status === 'done') {
+      return { status: 'completed', progress: 100, urls: ['https://cdn/v.mp4'], duration: 5, settle: true }
+    }
+    return { status: 'in_progress' }
+  },
+  beforeResponseClient(ctx) {
+    return { renderStage: ctx.stage, intake: ctx.state.intake || [] }
+  }
+})`
+
+// TestEndToEndTaskRenderStage pins the contract that the caller decides stage:
+// the POST render is a "create" and must not re-run onClientRequest, while a
+// GET render is a "query" and must run it.
+func TestEndToEndTaskRenderStage(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/v1/videos":
+			_, _ = w.Write([]byte(`{"task_id":"sa1"}`))
+		case r.Method == "GET" && r.URL.Path == "/v1/videos/sa1":
+			_, _ = w.Write([]byte(`{"status":"done","progress":100}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer up.Close()
+
+	h := newHarness(t, map[string]string{"sa": stageAwareAdapter}, up.URL)
+	resp, body := h.post(t, "/v1/videos", `{"model":"sa-a","prompt":"waves"}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("create %d %s", resp.StatusCode, body)
+	}
+	var created map[string]any
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatal(err)
+	}
+	if created["renderStage"] != "create" {
+		t.Fatalf("POST render stage %v, want create: %s", created["renderStage"], body)
+	}
+	// The POST ran onClientRequest exactly once, in Create.
+	if intake, _ := created["intake"].([]any); len(intake) != 1 {
+		t.Fatalf("POST ran onClientRequest %d times, want 1: %s", len(intake), body)
+	}
+
+	id, _ := created["id"].(string)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		row, err := h.store.GetJob(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.Status == "completed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	resp, body = h.get(t, "/v1/videos/"+id)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d %s", resp.StatusCode, body)
+	}
+	var read map[string]any
+	if err := json.Unmarshal(body, &read); err != nil {
+		t.Fatal(err)
+	}
+	if read["renderStage"] != "query" {
+		t.Fatalf("GET render stage %v, want query: %s", read["renderStage"], body)
+	}
+	// ctx.state starts from the create-time snapshot, so the read appends its
+	// own "query" after the recorded "create". One run per stage, never twice.
+	intake, _ := read["intake"].([]any)
+	if len(intake) != 2 || intake[0] != "create" || intake[1] != "query" {
+		t.Fatalf("GET intake %v, want [create query] with no repeat: %s", intake, body)
+	}
+}
+
 // clientAwareAdapter shapes its response by ctx.client.method.
 const clientAwareAdapter = `defineProvider({
   apiVersion: 1, id: 'ca', name: 'CA', baseUrl: '{{UPSTREAM}}',

@@ -76,11 +76,8 @@ func (r *Runner) Webhook(ctx context.Context, job *store.AsyncJob, cb WebhookCal
 	if err := jsengine.InitSession(sess, doc); err != nil {
 		return false, err
 	}
-	// onClientRequest may still reshape the client context; the callback's own
-	// data lives in ctx.callback.
-	if _, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookClientRequest); ge != nil {
-		return false, ge
-	}
+	// A callback is not a client request: no onClientRequest. The callback's
+	// own data lives in ctx.callback.
 	ret, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookUpstreamCallback)
 	if ge != nil {
 		return false, ge

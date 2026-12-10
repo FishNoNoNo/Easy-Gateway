@@ -567,31 +567,6 @@ func taskDoc(job *store.AsyncJob, kind string) *jsengine.TaskDoc {
 	return t
 }
 
-// canonicalTask is the gateway's task object, the default client body.
-func (r *Runner) canonicalTask(job *store.AsyncJob, model string) map[string]any {
-	if model == "" {
-		model = job.PublicModel
-	}
-	out := map[string]any{
-		"id": job.ID, "object": taskObject(r.jobKind(job)), "model": model,
-		"created_at": job.CreatedAt.Unix(), "status": job.Status,
-		"progress": job.Progress, "duration": job.Duration,
-	}
-	if job.Size != "" {
-		out["size"] = job.Size
-	}
-	if urls := resultURLs(job.Result); len(urls) > 0 {
-		out["result"] = urls
-	}
-	if e := jobError(job.Error); e != nil {
-		out["error"] = e
-	}
-	if job.FinishedAt != nil {
-		out["finished_at"] = job.FinishedAt.Unix()
-	}
-	return out
-}
-
 // jobKind is the task's kind, taken from the ctx snapshot.
 func (r *Runner) jobKind(job *store.AsyncJob) string {
 	if s := decodeJobSnapshot(job); s != nil && s.Kind != "" {

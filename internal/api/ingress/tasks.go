@@ -1,7 +1,6 @@
 package ingress
 
 import (
-	"context"
 	"io"
 	"net/http"
 
@@ -42,6 +41,8 @@ func (s *Server) mountTaskRoutes(v1 *gin.RouterGroup) {
 }
 
 // handleTaskCreate is POST /v1/{collection}.
+//
+//	intake (in Create) → assemble body → beforeResponseClient
 func (s *Server) handleTaskCreate(tr taskRoute) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		auth, ge := s.authenticate(c)
@@ -66,7 +67,9 @@ func (s *Server) handleTaskCreate(tr taskRoute) gin.HandlerFunc {
 			return
 		}
 		traceID := newTraceID()
-		out, ge := s.Runner.Create(logx.WithTraceID(c.Request.Context(), traceID), jobrunner.CreateInput{
+		ctx := logx.WithTraceID(c.Request.Context(), traceID)
+		// Create runs this request's intake, reserves quota and writes the rows.
+		out, ge := s.Runner.Create(ctx, jobrunner.CreateInput{
 			TraceID: traceID, UserID: auth.UserID, GatewayKeyID: auth.KeyID,
 			PublicModel: res.PublicName,
 			Resolution:  res,
@@ -76,12 +79,24 @@ func (s *Server) handleTaskCreate(tr taskRoute) gin.HandlerFunc {
 			writeError(c, ge)
 			return
 		}
-		// Every create is a queued task; the worker makes the first upstream call.
-		s.writeTask(c, logx.WithTraceID(c.Request.Context(), traceID), out.Job, res.PublicName)
+		// The task is queued; the worker makes the first upstream call. Intake
+		// already ran, so open the ctx at the stage of the call in flight and
+		// run only the response hook.
+		tc := s.Runner.OpenTaskCtx(ctx, out.Job, clientDoc(c), jsengine.StageCreate)
+		defer tc.Close()
+		body := s.Runner.ResponseBody(out.Job, res.PublicName)
+		patch, ge := tc.Respond()
+		if ge != nil {
+			writeError(c, ge)
+			return
+		}
+		writeJSON(c, http.StatusOK, jobrunner.MergeBody(body, patch))
 	}
 }
 
 // handleTaskGet is GET /v1/{collection}/{id}: the local row, never the upstream.
+//
+//	onClientRequest → assemble body → beforeResponseClient
 func (s *Server) handleTaskGet(tr taskRoute) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		auth, ge := s.authenticate(c)
@@ -94,11 +109,25 @@ func (s *Server) handleTaskGet(tr taskRoute) gin.HandlerFunc {
 			writeError(c, ge)
 			return
 		}
-		s.writeTask(c, c.Request.Context(), job, job.PublicModel)
+		tc := s.Runner.OpenTaskCtx(c.Request.Context(), job, clientDoc(c), jsengine.StageQuery)
+		defer tc.Close()
+		if ge := tc.Intake(); ge != nil {
+			writeError(c, ge)
+			return
+		}
+		body := s.Runner.ResponseBody(job, job.PublicModel)
+		patch, ge := tc.Respond()
+		if ge != nil {
+			writeError(c, ge)
+			return
+		}
+		writeJSON(c, http.StatusOK, jobrunner.MergeBody(body, patch))
 	}
 }
 
 // handleTaskContent is GET /v1/{collection}/{id}/content.
+//
+//	onClientRequest → beforeResponseClient → URL? download/302 : body + patch
 func (s *Server) handleTaskContent(tr taskRoute) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		auth, ge := s.authenticate(c)
@@ -111,7 +140,19 @@ func (s *Server) handleTaskContent(tr taskRoute) gin.HandlerFunc {
 			writeError(c, ge)
 			return
 		}
-		if target, ok := s.Runner.Content(c.Request.Context(), job, clientDoc(c)); ok && target.URL != "" {
+		tc := s.Runner.OpenTaskCtx(c.Request.Context(), job, clientDoc(c), jsengine.StageContent)
+		defer tc.Close()
+		if ge := tc.Intake(); ge != nil {
+			writeError(c, ge)
+			return
+		}
+		// One response hook: it either names the artifact or patches the body.
+		patch, ge := tc.Respond()
+		if ge != nil {
+			writeError(c, ge)
+			return
+		}
+		if target := contentTargetOf(patch); target != nil {
 			if target.Binary {
 				s.proxyContent(c, target)
 				return
@@ -119,24 +160,26 @@ func (s *Server) handleTaskContent(tr taskRoute) gin.HandlerFunc {
 			redirect(c, target.URL, http.StatusFound)
 			return
 		}
-		// A task that produced a plain URL needs no content stage: send the
-		// client there instead of answering with the task object again.
+		// A task that produced a plain URL needs no content stage.
 		if urls := jobrunner.ResultURLs(job); len(urls) > 0 {
 			redirect(c, urls[0], http.StatusFound)
 			return
 		}
-		s.writeTask(c, c.Request.Context(), job, job.PublicModel)
+		body := s.Runner.ResponseBody(job, job.PublicModel)
+		writeJSON(c, http.StatusOK, jobrunner.MergeBody(body, patch))
 	}
 }
 
-// writeTask renders one task for the client call in flight.
-func (s *Server) writeTask(c *gin.Context, reqCtx context.Context, job *store.AsyncJob, model string) {
-	status, body, ge := s.Runner.RenderTaskFor(reqCtx, job, clientDoc(c), model)
-	if ge != nil {
-		writeError(c, ge)
-		return
+// contentTargetOf reads an artifact target out of a response-hook return.
+func contentTargetOf(patch any) *jobrunner.ContentTarget {
+	cd := jsengine.ContentOf(patch)
+	if cd == nil || cd.URL == "" {
+		return nil
 	}
-	c.Data(status, "application/json; charset=utf-8", body)
+	return &jobrunner.ContentTarget{
+		URL: cd.URL, Headers: cd.Headers, Filename: cd.Filename,
+		ContentType: cd.ContentType, Binary: cd.Binary,
+	}
 }
 
 // ownedJob resolves a task the caller may see. A task of another kind is
