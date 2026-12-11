@@ -238,8 +238,8 @@ DSN 注意事项：
 
 ```text
 POST /v1/chat/completions        POST /v1/responses
-POST /v1/embeddings              POST /v1/images/generations
-GET  /v1/images/generations/{id}
+POST /v1/embeddings              POST /v1/images
+GET  /v1/images/{id}
 POST /v1/images/edits            POST /v1/audio/speech
 POST /v1/audio/transcriptions    POST /v1/audio/translations
 POST /v1/videos                  GET  /v1/videos/{id}
@@ -248,7 +248,7 @@ GET  /v1/models                  GET  /v1/models/{model...}
 POST /v1/raw/{provider}/{path...}
 ```
 
-`/v1/images/generations` 与 `/v1/videos` 是同一套任务入口：适配器声明异步时返回任务对象，
+`/v1/images` 与 `/v1/videos` 是同一套任务入口：适配器声明异步时返回任务对象，
 客户端用 `{id}` 查询，产物地址在任务对象的 `result` 数组里；没声明时一次请求直接返回上游响应。
 
 > **反向代理后部署**：后台「游乐场」调用的是本进程自己的 `/v1`，默认用 `EG_LISTEN`
@@ -284,7 +284,7 @@ POST /v1/raw/{provider}/{path...}
 | `openai.js` | 直传 + 一个 `beforeRequestUpstream` 钩子 |
 | `kling.js` | 任务：`afterRequestUpstream` 返回 `jobId` 转入轮询 |
 
-任务式入口（`POST /v1/videos`、`/v1/images/generations`）POST 立刻返回 `queued` 任务对象，
+任务式入口（`POST /v1/videos`、`/v1/images`）POST 立刻返回 `queued` 任务对象，
 第一次上游请求由 worker 发出；`afterRequestUpstream` 返回 `jobId` 就转轮询，返回终态或产物
 就当场结算。同步入口（`/v1/chat/completions` 等）仍是一次上游请求拿到答案。
 单个上游一次出片、不建任务时，worker 把上游响应原样收下，按声明价或 `beforeSettle` 结算。
@@ -363,12 +363,21 @@ make test-postgres EG_TEST_DRIVER=postgres EG_TEST_DSN='postgres://...'
 
 ## 文档
 
+完整的用户文档站位于 [`docs-site/`](docs-site/)，用 [Rspress](https://rspress.rs/) 构建：
+
+```bash
+cd docs-site
+pnpm install
+pnpm dev     # 本地预览
+pnpm build   # 生成静态站点到 docs-site/doc_build
+```
+
 | 文档 | 内容 |
 |---|---|
-| [docs/design.md](docs/design.md) | 架构、数据模型、JS 契约、路由、计费、安全 |
-| [docs/implementation-plan.md](docs/implementation-plan.md) | 包边界、核心类型、主链路、测试策略 |
-| [docs/frontend-plan.md](docs/frontend-plan.md) | 管理后台前端设计 |
+| [docs-site/](docs-site/) | 文档站：指南、适配器契约、AI 接口、部署运维 |
 | [examples/providers/easy-gateway.d.ts](examples/providers/easy-gateway.d.ts) | 适配器类型定义 |
+
+`docs/dev/` 下另有内部设计稿（架构、数据模型、实现计划），不纳入版本控制。
 
 
 ## 参与贡献

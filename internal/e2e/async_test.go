@@ -11,7 +11,7 @@ import (
 )
 
 // imageAsyncAdapter is a task-style image adapter: the client gets the task
-// object at once and polls /v1/images/generations/{id} for the result.
+// object at once and polls /v1/images/{id} for the result.
 const imageAsyncAdapter = `defineProvider({
   apiVersion: 1, id: 'img', name: 'Img', baseUrl: '{{UPSTREAM}}',
   auth: { type: 'bearer' },
@@ -77,7 +77,7 @@ func TestEndToEndImageTaskStyle(t *testing.T) {
 	defer up.Close()
 
 	h := newHarness(t, map[string]string{"img": imageAsyncAdapter}, up.URL)
-	resp, body := h.post(t, "/v1/images/generations", `{"model":"img-a","prompt":"a cat","n":2}`)
+	resp, body := h.post(t, "/v1/images", `{"model":"img-a","prompt":"a cat","n":2}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d body %s", resp.StatusCode, body)
 	}
@@ -106,7 +106,7 @@ func TestEndToEndImageTaskStyle(t *testing.T) {
 
 	// The worker polls in the background; the client reads the row.
 	h.waitJob(t, out.ID, 5*time.Second)
-	resp, body = h.get(t, "/v1/images/generations/"+out.ID)
+	resp, body = h.get(t, "/v1/images/"+out.ID)
 	if resp.StatusCode != 200 {
 		t.Fatalf("task read %d %s", resp.StatusCode, body)
 	}
@@ -621,7 +621,7 @@ func TestEndToEndCanonicalTaskShape(t *testing.T) {
 	defer up.Close()
 
 	h := newHarness(t, map[string]string{"pl": plainAsyncAdapter}, up.URL)
-	resp, body := h.post(t, "/v1/images/generations", `{"model":"pl-a","prompt":"x"}`)
+	resp, body := h.post(t, "/v1/images", `{"model":"pl-a","prompt":"x"}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d %s", resp.StatusCode, body)
 	}
@@ -645,7 +645,7 @@ func TestEndToEndCanonicalTaskShape(t *testing.T) {
 
 	// Artifacts appear on the polled row, not on the create answer.
 	h.waitJob(t, id, 5*time.Second)
-	resp, body = h.get(t, "/v1/images/generations/"+id)
+	resp, body = h.get(t, "/v1/images/"+id)
 	if resp.StatusCode != 200 {
 		t.Fatalf("task read %d %s", resp.StatusCode, body)
 	}

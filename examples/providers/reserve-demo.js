@@ -5,8 +5,8 @@
  *
  * 同一个适配器里放两个模型，覆盖两种入口：
  *
- *   demo-video  kind=video   /v1/videos            异步任务
- *   demo-image  kind=image   /v1/images/generations 同步请求
+ *   demo-video  kind=video   /v1/videos       异步任务
+ *   demo-image  kind=image   /v1/images       同步请求
  *
  * 两个模型都写 ctx.reserve，Go 都会在**发出上游请求之前**扣额度，
  * 只是记账落点不同：
@@ -177,7 +177,7 @@ defineProvider({
 /* ------------------------------------------------------------------ 客户端
  *
  * 图片（同步 + 预扣）：
- *   POST /v1/images/generations
+ *   POST /v1/images
  *   { "model": "demo-image", "prompt": "a cat", "size": "2k", "n": 2 }
  *
  *   时序：

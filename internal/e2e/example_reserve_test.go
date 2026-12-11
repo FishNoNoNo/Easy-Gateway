@@ -49,7 +49,7 @@ func TestExampleReserveDemo(t *testing.T) {
 	h.bill.InvalidatePriceCache()
 
 	// --- image: reserve and settle at the declared perImage price -------------
-	resp, body := h.post(t, "/v1/images/generations", `{"model":"demo-image","prompt":"cat","size":"2k","n":2}`)
+	resp, body := h.post(t, "/v1/images", `{"model":"demo-image","prompt":"cat","size":"2k","n":2}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("image status %d %s", resp.StatusCode, body)
 	}

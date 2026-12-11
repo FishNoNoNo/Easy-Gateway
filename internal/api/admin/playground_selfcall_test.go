@@ -76,7 +76,7 @@ func TestPlaygroundProxyCallsSelfURLNotInboundHost(t *testing.T) {
 
 	// The browser reaches the admin API through the edge's host.
 	req := httptest.NewRequest(http.MethodPost, "/api/playground/proxy",
-		strings.NewReader(`{"path":"/v1/images/generations","payload":{"model":"m","prompt":"x"}}`))
+		strings.NewReader(`{"path":"/v1/images","payload":{"model":"m","prompt":"x"}}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Host = strings.TrimPrefix(edge.URL, "http://")
 	w := httptest.NewRecorder()
@@ -103,7 +103,7 @@ func TestPlaygroundProxyUsesInboundHostAsFallback(t *testing.T) {
 	_, r := newPlaygroundServer(t, "")
 
 	req := httptest.NewRequest(http.MethodPost, "/api/playground/proxy",
-		strings.NewReader(`{"path":"/v1/images/generations","payload":{"model":"m"}}`))
+		strings.NewReader(`{"path":"/v1/images","payload":{"model":"m"}}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Host = strings.TrimPrefix(gateway.URL, "http://")
 	w := httptest.NewRecorder()

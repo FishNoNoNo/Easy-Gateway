@@ -129,7 +129,7 @@ func TestEndToEndAsyncReserveTransfers(t *testing.T) {
 	defer up.Close()
 
 	h := newHarness(t, map[string]string{"ra": reserveAsyncAdapter}, up.URL)
-	resp, body := h.post(t, "/v1/images/generations", `{"model":"ra-a","prompt":"cat"}`)
+	resp, body := h.post(t, "/v1/images", `{"model":"ra-a","prompt":"cat"}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d %s", resp.StatusCode, body)
 	}

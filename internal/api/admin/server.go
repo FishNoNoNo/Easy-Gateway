@@ -1347,7 +1347,7 @@ func (s *Server) handlePlaygroundModels(c *gin.Context) {
 // playgroundAllow lists the upstream paths the playground may call, so the
 // proxy stays a narrow same-origin bridge instead of an open forwarder.
 var playgroundAllow = []string{
-	"/v1/chat/completions", "/v1/embeddings", "/v1/images/generations",
+	"/v1/chat/completions", "/v1/embeddings", "/v1/images",
 	"/v1/audio/speech", "/v1/audio/transcriptions", "/v1/moderations", "/v1/rerank",
 	"/v1/videos",
 }
@@ -1422,9 +1422,9 @@ func (s *Server) handlePlaygroundVideoGet(c *gin.Context) {
 	s.proxyPlayground(c, http.MethodGet, "/v1/videos/"+url.PathEscape(c.Param("id")), nil)
 }
 
-// handlePlaygroundImageGet proxies GET /v1/images/generations/:id.
+// handlePlaygroundImageGet proxies GET /v1/images/:id.
 func (s *Server) handlePlaygroundImageGet(c *gin.Context) {
-	s.proxyPlayground(c, http.MethodGet, "/v1/images/generations/"+url.PathEscape(c.Param("id")), nil)
+	s.proxyPlayground(c, http.MethodGet, "/v1/images/"+url.PathEscape(c.Param("id")), nil)
 }
 
 // proxyPlayground calls the gateway's own /v1 surface and copies the response

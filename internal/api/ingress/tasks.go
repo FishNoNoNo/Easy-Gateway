@@ -26,7 +26,7 @@ type taskRoute struct {
 }
 
 var taskRoutes = []taskRoute{
-	{kind: protocol.KindImage, collection: "images/generations"},
+	{kind: protocol.KindImage, collection: "images"},
 	{kind: protocol.KindVideo, collection: "videos"},
 }
 
