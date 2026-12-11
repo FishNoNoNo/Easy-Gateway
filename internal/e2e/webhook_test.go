@@ -518,7 +518,7 @@ func TestEndToEndTransparentAsyncCallbackURL(t *testing.T) {
 	defer up.Close()
 	h := newHarness(t, map[string]string{"ta": src}, up.URL)
 
-	resp, body := h.post(t, "/v1/images/generations", `{"model":"ta-a","prompt":"x"}`)
+	resp, body := h.post(t, "/v1/images", `{"model":"ta-a","prompt":"x"}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d %s", resp.StatusCode, body)
 	}

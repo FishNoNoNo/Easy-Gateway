@@ -655,7 +655,7 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
       setJob(res)
       if (res.result && res.result.length > 0) setImages(res.result)
       onExchange({
-        path: `/v1/images/generations/${id}`,
+        path: `/v1/images/${id}`,
         request: created.current,
         response: res,
         note: 'GET 轮询任务状态',
@@ -670,7 +670,7 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
       setBusy(false)
       const message = err instanceof ApiError ? err.message : String(err)
       toast.error(message)
-      onExchange({ path: `/v1/images/generations/${id}`, request: created.current, error: message })
+      onExchange({ path: `/v1/images/${id}`, request: created.current, error: message })
     }
   }
 
@@ -689,13 +689,13 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
     startedAt.current = performance.now()
     const payload = { model, prompt, ...extra }
     created.current = payload
-    onExchange({ path: '/v1/images/generations', request: payload, response: undefined })
+    onExchange({ path: '/v1/images', request: payload, response: undefined })
     try {
-      const res = (await api.playgroundProxy('/v1/images/generations', payload)) as TaskJob
+      const res = (await api.playgroundProxy('/v1/images', payload)) as TaskJob
       // The gateway always answers with a task: an async upstream returns an
       // id to poll, a synchronous one comes back already completed.
       setJob(res)
-      onExchange({ path: '/v1/images/generations', request: payload, response: res, note: '创建任务' })
+      onExchange({ path: '/v1/images', request: payload, response: res, note: '创建任务' })
       if (TERMINAL.includes(res.status)) {
         // Nothing to poll: this call was the whole generation.
         if (res.result && res.result.length > 0) setImages(res.result)
@@ -713,7 +713,7 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
       const message = err instanceof ApiError ? err.message : String(err)
       toast.error(message)
       onExchange({
-        path: '/v1/images/generations',
+        path: '/v1/images',
         request: payload,
         error: message,
       })

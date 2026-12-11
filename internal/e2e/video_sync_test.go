@@ -567,7 +567,7 @@ func TestEndToEndTaskKindsDoNotCross(t *testing.T) {
 	defer up.Close()
 
 	h := newHarness(t, map[string]string{"kx": src}, up.URL)
-	resp, body := h.post(t, "/v1/images/generations", `{"model":"kx-img","prompt":"x"}`)
+	resp, body := h.post(t, "/v1/images", `{"model":"kx-img","prompt":"x"}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("image create %d %s", resp.StatusCode, body)
 	}
@@ -581,7 +581,7 @@ func TestEndToEndTaskKindsDoNotCross(t *testing.T) {
 	if resp, body := h.get(t, "/v1/videos/"+created.ID); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("video route read an image task: %d %s", resp.StatusCode, body)
 	}
-	if resp, body := h.get(t, "/v1/images/generations/"+created.ID); resp.StatusCode != 200 {
+	if resp, body := h.get(t, "/v1/images/"+created.ID); resp.StatusCode != 200 {
 		t.Fatalf("owning route refused its task: %d %s", resp.StatusCode, body)
 	}
 }
