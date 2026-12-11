@@ -363,21 +363,12 @@ make test-postgres EG_TEST_DRIVER=postgres EG_TEST_DSN='postgres://...'
 
 ## 文档
 
-完整的用户文档站位于 [`docs-site/`](docs-site/)，用 [Rspress](https://rspress.rs/) 构建：
-
-```bash
-cd docs-site
-pnpm install
-pnpm dev     # 本地预览
-pnpm build   # 生成静态站点到 docs-site/doc_build
-```
-
 | 文档 | 内容 |
 |---|---|
-| [docs-site/](docs-site/) | 文档站：指南、适配器契约、AI 接口、部署运维 |
+| [docs/design.md](docs/design.md) | 架构、数据模型、JS 契约、路由、计费、安全 |
+| [docs/implementation-plan.md](docs/implementation-plan.md) | 包边界、核心类型、主链路、测试策略 |
+| [docs/frontend-plan.md](docs/frontend-plan.md) | 管理后台前端设计 |
 | [examples/providers/easy-gateway.d.ts](examples/providers/easy-gateway.d.ts) | 适配器类型定义 |
-
-`docs/dev/` 下另有内部设计稿（架构、数据模型、实现计划），不纳入版本控制。
 
 
 ## 参与贡献
