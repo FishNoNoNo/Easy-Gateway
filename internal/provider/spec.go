@@ -151,7 +151,6 @@ type AsyncJobSpec struct {
 		StatusMap    map[string]string `json:"statusMap"`
 	} `json:"poll"`
 	Webhook *AsyncWebhookSpec `json:"webhook,omitempty"`
-	Content *AsyncContentSpec `json:"content,omitempty"`
 }
 
 // AsyncWebhookSpec declares webhook parsing. A declared Header is required on
@@ -163,13 +162,6 @@ type AsyncWebhookSpec struct {
 	// Prefix, when set, is stripped from the header value before comparing, e.g.
 	// "sha256=" for GitHub-style headers.
 	Prefix string `json:"prefix,omitempty"`
-}
-
-// AsyncContentSpec declares the artifact download endpoint.
-type AsyncContentSpec struct {
-	PathTemplate string `json:"pathTemplate"`
-	Method       string `json:"method,omitempty"`
-	Binary       bool   `json:"binary,omitempty"`
 }
 
 // ModelSpec is one model declared by an adapter.

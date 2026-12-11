@@ -34,7 +34,7 @@ func (r *Runner) runPoll(ctx context.Context, lp *provider.LoadedProvider, spec 
 	base.Async.JobID = job.JobID
 	call := r.pollCall(spec, model, ep, job.JobID)
 
-	res, ge := r.runStep(ctx, lp, spec, key, base, jsengine.StagePoll, call)
+	res, frozen, ge := r.runStep(ctx, lp, spec, key, base, jsengine.StagePoll, call)
 	if ge != nil {
 		r.handleUpstreamFailure(ctx, job, ge, spec)
 		return
@@ -44,6 +44,9 @@ func (r *Runner) runPoll(ctx context.Context, lp *provider.LoadedProvider, spec 
 	if out == nil {
 		out = parseAsyncJobSpec(model, res.Parsed)
 	}
+	// Freeze the ctx this call ended with, so a marker or counter a hook wrote
+	// is still there on the next poll.
+	r.carryForward(job, frozen)
 	if out.Status == "" {
 		out.Status = protocol.JobInProgress
 	}
@@ -55,7 +58,7 @@ func (r *Runner) runPoll(ctx context.Context, lp *provider.LoadedProvider, spec 
 	if out.Size != "" {
 		job.Size = out.Size
 	}
-	if out.NeedsContent || len(out.URLs) > 0 {
+	if len(out.URLs) > 0 {
 		job.Result = taskResultJSON(out.URLs, job.Size, res.Response, mergeStoredUsage(usageOf(job.Result), res.Usage))
 	}
 	if out.Error != nil {

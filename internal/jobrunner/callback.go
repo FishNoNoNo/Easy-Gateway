@@ -123,7 +123,7 @@ func (r *Runner) Webhook(ctx context.Context, job *store.AsyncJob, cb WebhookCal
 	if res.Size != "" {
 		job.Size = res.Size
 	}
-	if len(res.URLs) > 0 || res.NeedsContent {
+	if len(res.URLs) > 0 {
 		job.Result = taskResultJSON(res.URLs, job.Size, nil, nil)
 	}
 	if res.Error != nil {

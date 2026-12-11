@@ -483,9 +483,10 @@ func mustMap(t *testing.T, b []byte) map[string]any {
 	return m
 }
 
-// TestEndToEndVideoContentRedirectsToResult: a task with no content stage still
-// answers /content, by pointing the client at the artifact it stored.
-func TestEndToEndVideoContentRedirectsToResult(t *testing.T) {
+// TestEndToEndDeclaredAsyncArtifactInResult: a hook-less declarative asyncJob
+// resolves its artifacts into the canonical result list, which is the only way
+// a client reads them — there is no download route.
+func TestEndToEndDeclaredAsyncArtifactInResult(t *testing.T) {
 	const src = `defineProvider({
   apiVersion: 1, id: 'cr', name: 'CR', baseUrl: '{{UPSTREAM}}',
   auth: { type: 'bearer' },
@@ -525,12 +526,14 @@ func TestEndToEndVideoContentRedirectsToResult(t *testing.T) {
 	}
 	h.waitJob(t, created.ID, 5*time.Second)
 
-	resp, _ = h.getNoRedirect(t, "/v1/videos/"+created.ID+"/content")
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("content status %d, want 302", resp.StatusCode)
+	resp, body = h.get(t, "/v1/videos/"+created.ID)
+	if resp.StatusCode != 200 {
+		t.Fatalf("get status %d %s", resp.StatusCode, body)
 	}
-	if loc := resp.Header.Get("Location"); loc != "https://cdn/r.mp4" {
-		t.Fatalf("content location %q, want the stored artifact", loc)
+	job := mustMap(t, body)
+	urls, _ := job["result"].([]any)
+	if len(urls) != 1 || urls[0] != "https://cdn/r.mp4" {
+		t.Fatalf("result %v, want the stored artifact: %s", job["result"], body)
 	}
 }
 

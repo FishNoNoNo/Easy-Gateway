@@ -192,7 +192,7 @@ type CtxDoc struct {
 	RequestID string `json:"requestId"`
 	UserID    string `json:"userId,omitempty"`
 	// Stage is the one phase signal adapters get: create / sync / query /
-	// poll / content / callback / settle.
+	// poll / callback / settle.
 	Stage string `json:"stage"`
 
 	Key        KeyDoc            `json:"key"`
@@ -208,7 +208,6 @@ type CtxDoc struct {
 	Client   *ClientDoc     `json:"client,omitempty"`
 	Task     *TaskDoc       `json:"task,omitempty"`
 	Response *ResponseDoc   `json:"response,omitempty"`
-	Content  *ContentDoc    `json:"content,omitempty"`
 	Webhook  *WebhookDoc    `json:"callback,omitempty"`
 	Usage    map[string]any `json:"usage,omitempty"`
 	Quote    map[string]any `json:"quote,omitempty"`
@@ -284,16 +283,6 @@ type ResponseDoc struct {
 	Canonical any               `json:"canonical,omitempty"`
 }
 
-// ContentDoc is ctx.content. Binary means the URL is proxied rather than
-// redirected.
-type ContentDoc struct {
-	URL         string            `json:"url"`
-	Headers     map[string]string `json:"headers,omitempty"`
-	Filename    string            `json:"filename,omitempty"`
-	ContentType string            `json:"contentType,omitempty"`
-	Binary      bool              `json:"binary,omitempty"`
-}
-
 // WebhookDoc is ctx.callback, present only while onUpstreamCallback runs.
 type WebhookDoc struct {
 	// Body is the parsed JSON body; nil when the callback was not JSON.
@@ -332,14 +321,13 @@ type AsyncDoc struct {
 	Duration        *float64           `json:"duration,omitempty"`
 	Size           string             `json:"size,omitempty"`
 	Error          *AsyncError        `json:"error,omitempty"`
-	KeepPolling    bool               `json:"keepPolling,omitempty"`
 	CallbackURL    string             `json:"callbackUrl,omitempty"`
 	Attempt        int                `json:"attempt,omitempty"`
 	PreviousStatus string             `json:"previousStatus,omitempty"`
-	// NeedsContent tells Go the poll's URLs are not directly usable: the poll
-	// worker must run the content stage to resolve them before storing the
-	// result. It never reaches the client, which reads the final links from
-	// `result`.
+	// NeedsContent is the adapter's own marker: the upstream answer is not the
+	// final artifact, and the adapter will fetch it from the upstream's content
+	// endpoint on a later call. Go does not act on it; it is carried through the
+	// ctx so adapter code can branch on it.
 	NeedsContent bool `json:"needsContent,omitempty"`
 	// Settle asks Go to price the task now, even without a terminal status.
 	// A terminal status settles anyway; this is for adapters whose upstream
@@ -390,7 +378,6 @@ type ReadBack struct {
 	Client   *ClientDoc
 	Task     *TaskDoc
 	Response *ResponseDoc
-	Content  *ContentDoc
 	Webhook  *WebhookDoc
 }
 
@@ -410,17 +397,18 @@ type Snapshot struct {
 	Usage      map[string]any    `json:"usage,omitempty"`
 	Quote      map[string]any    `json:"quote,omitempty"`
 	// Model and Provider are the readonly projections hooks read. They are
-	// persisted so a session rebuilt from this snapshot (poll, content,
-	// webhook, terminal pricing) still sees ctx.model.upstreamId and friends.
+	// persisted so a session rebuilt from this snapshot (poll, webhook,
+	// terminal pricing) still sees ctx.model.upstreamId and friends.
 	Model    *ModelDoc    `json:"model,omitempty"`
 	Provider *ProviderDoc `json:"provider,omitempty"`
 	// Client is the public request that created the task. It is persisted so
-	// poll, content and terminal rendering all know which client call they are
+	// poll and terminal rendering all know which client call they are
 	// answering.
 	Client *ClientDoc `json:"client,omitempty"`
 }
 
-// CaptureSnapshot exports the live ctx as a job snapshot.
+// CaptureSnapshot exports the live ctx as a job snapshot. The caller stores it
+// with the task, so whatever a hook wrote survives to the next call.
 func CaptureSnapshot(s *Session) (*Snapshot, error) {
 	raw, err := s.CtxJSON()
 	if err != nil {
@@ -432,7 +420,6 @@ func CaptureSnapshot(s *Session) (*Snapshot, error) {
 	}
 	doc.Key.Secret = ""
 	doc.Response = nil
-	doc.Content = nil
 	return &Snapshot{
 		Kind: doc.Kind, Stage: doc.Stage, UserID: doc.UserID, Body: doc.Body, State: doc.State,
 		Async: doc.Async, Pricing: doc.Pricing, RawBody: doc.RawBody,
@@ -495,7 +482,6 @@ func ReadCtx(s *Session) (*ReadBack, error) {
 		Client   *ClientDoc     `json:"client"`
 		Task     *TaskDoc       `json:"task"`
 		Response *ResponseDoc   `json:"response"`
-		Content  *ContentDoc    `json:"content"`
 		Webhook  *WebhookDoc    `json:"callback"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -505,7 +491,7 @@ func ReadCtx(s *Session) (*ReadBack, error) {
 		Request: doc.Request, Body: doc.Body, State: doc.State, Usage: doc.Usage,
 		Quote: doc.Quote, Reserve: doc.Reserve, Async: doc.Async,
 		Error: doc.Error, Stop: doc.Stop, Client: doc.Client,
-		Task: doc.Task, Response: doc.Response, Content: doc.Content,
+		Task: doc.Task, Response: doc.Response,
 		Webhook: doc.Webhook,
 	}, nil
 }
@@ -600,9 +586,6 @@ func ApplyAsync(a *AsyncDoc, ret any) {
 			e.Message = v
 		}
 		a.Error = e
-	}
-	if v, ok := m["keepPolling"].(bool); ok {
-		a.KeepPolling = v
 	}
 	if v, ok := m["needsContent"].(bool); ok {
 		a.NeedsContent = v

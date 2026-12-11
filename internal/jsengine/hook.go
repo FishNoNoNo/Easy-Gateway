@@ -52,8 +52,6 @@ const (
 	StageQuery = "query"
 	// StagePoll is a worker poll of an existing task.
 	StagePoll = "poll"
-	// StageContent resolves a task artifact for the client.
-	StageContent = "content"
 	// StageCallback is an upstream callback.
 	StageCallback = "callback"
 	// StageSettle is the final pricing pass.
@@ -137,34 +135,4 @@ func UsageOf(ret any) map[string]any {
 	}
 	u, _ := m["usage"].(map[string]any)
 	return u
-}
-
-// ContentOf reads a content target out of a beforeResponseClient return value.
-func ContentOf(ret any) *ContentDoc {
-	m, ok := ret.(map[string]any)
-	if !ok {
-		return nil
-	}
-	url, _ := m["url"].(string)
-	if url == "" {
-		return nil
-	}
-	c := &ContentDoc{URL: url}
-	if h, ok := m["headers"].(map[string]any); ok {
-		c.Headers = map[string]string{}
-		for k, v := range h {
-			c.Headers[k] = toString(v)
-		}
-	}
-	c.Filename, _ = m["filename"].(string)
-	c.ContentType, _ = m["contentType"].(string)
-	c.Binary, _ = m["binary"].(bool)
-	return c
-}
-
-func toString(v any) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return ""
 }

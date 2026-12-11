@@ -38,7 +38,8 @@ func (s *Store) UpdateJobProgress(ctx context.Context, j *AsyncJob) error {
 	res := s.DB.WithContext(ctx).Model(&AsyncJob{}).
 		Where("id = ? AND status IN ?", j.ID, []string{"queued", "in_progress"}).
 		Select("status", "progress", "duration", "size", "result_json", "error_json",
-			"job_id", "next_poll_at", "attempt", "lease_owner", "lease_expires_at").
+			"job_id", "next_poll_at", "attempt", "lease_owner", "lease_expires_at",
+			"ctx_snapshot").
 		Updates(j)
 	if res.Error != nil {
 		return res.Error
@@ -61,13 +62,14 @@ func (s *Store) FinishJob(ctx context.Context, j *AsyncJob, settledMicros int64)
 		Where("id = ? AND billing_state = ? AND status IN ?", j.ID, "reserve", []string{"queued", "in_progress"}).
 		Select("status", "progress", "duration", "size", "settled_micros",
 			"result_json", "error_json", "billing_state",
-			"finished_at", "lease_owner", "lease_expires_at").
+			"finished_at", "lease_owner", "lease_expires_at", "ctx_snapshot").
 		Updates(&AsyncJob{
 			Status: j.Status, Progress: j.Progress,
 			Duration: j.Duration, Size: j.Size,
 			SettledMicros: settledMicros,
 			Result:        json.RawMessage(j.Result), Error: json.RawMessage(j.Error),
-			BillingState: "settled", FinishedAt: ptrTime(time.Now().UTC()),
+			CtxSnapshot:   j.CtxSnapshot,
+			BillingState:  "settled", FinishedAt: ptrTime(time.Now().UTC()),
 			LeaseOwner: "", LeaseExpiresAt: nil,
 		})
 	if res.Error != nil {

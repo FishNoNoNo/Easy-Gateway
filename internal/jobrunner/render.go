@@ -14,9 +14,8 @@ import (
 // does not decide when they run: the handler that owns one client request
 // calls them in order, so the sequence is visible at the call site.
 //
-//	POST     : Intake → reserve → rows → ResponseBody → Respond
-//	GET      : Intake → ResponseBody → Respond
-//	/content : Intake → Respond (URL? download : ResponseBody + patch)
+//	POST : Intake → reserve → rows → ResponseBody → Respond
+//	GET  : Intake → ResponseBody → Respond
 
 // ResponseBody is the gateway's task object: the default client body for a
 // stored task. No hooks run here.
@@ -147,9 +146,7 @@ func (tc *TaskCtx) SetResponse(resp *jsengine.ResponseDoc) {
 	}
 }
 
-// Respond runs beforeResponseClient and returns its raw patch. For a content
-// stage the patch is an artifact target instead of a body patch; use ContentOf
-// to read it.
+// Respond runs beforeResponseClient and returns its raw patch.
 func (tc *TaskCtx) Respond() (any, *protocol.GatewayError) {
 	if tc.sess == nil {
 		return nil, nil
