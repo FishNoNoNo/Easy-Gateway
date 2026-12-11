@@ -47,7 +47,7 @@ defineProvider({
     },
   ],
 
-  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream', 'beforeResponseClient'],
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream'],
 
   // 客户端请求：整理 body，并按预估时长预扣。
   onClientRequest(ctx) {
@@ -126,21 +126,6 @@ defineProvider({
     }
     gw.log('warn', 'kling: 未知任务状态，继续轮询', { status: st, jobId: ctx.async.jobId })
     return { status: 'in_progress' }
-  },
-
-  // 返回客户端前：任务查询与产物下载都走这里。
-  beforeResponseClient(ctx) {
-    if (ctx.stage === 'content') {
-      const urls = (ctx.async && ctx.async.urls) || []
-      if (!urls.length) throw gw.error('no_output', '任务尚未产出可下载的文件')
-      return {
-        url: urls[0],
-        headers: {},
-        filename: 'kling-' + ctx.async.jobId + '.mp4',
-        contentType: 'video/mp4',
-      }
-    }
-    return undefined
   },
 
   selftest() {

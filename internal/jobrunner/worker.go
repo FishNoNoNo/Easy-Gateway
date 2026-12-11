@@ -62,7 +62,7 @@ func (r *Runner) runCreate(ctx context.Context, lp *provider.LoadedProvider, spe
 	r.applyBodyUsage(job, model, snap.Snapshot)
 	call := r.createCall(spec, model, ep, snap.Snapshot)
 
-	res, ge := r.runStep(ctx, lp, spec, key, base, jsengine.StageCreate, call)
+	res, frozen, ge := r.runStep(ctx, lp, spec, key, base, jsengine.StageCreate, call)
 	if ge != nil {
 		// The create request may already have been accepted upstream. Retrying
 		// could create (and bill) a second task, so a failed create ends the
@@ -74,6 +74,9 @@ func (r *Runner) runCreate(ctx context.Context, lp *provider.LoadedProvider, spe
 	if out == nil {
 		out = parseAsyncJobSpec(model, res.Parsed)
 	}
+	// Freeze the ctx the create call ended with, so state or a marker a hook
+	// wrote is still there when the worker polls.
+	r.carryForward(job, frozen)
 	if out.JobID == "" {
 		out.JobID = parseCreateJobID(model, res.Parsed)
 	}
@@ -142,34 +145,34 @@ func floatPtr(v float64) *float64 { return &v }
 //	(beforeRequestUpstream) → auth → upstream → (afterRequestUpstream)
 func (r *Runner) runStep(ctx context.Context, lp *provider.LoadedProvider, spec *provider.Spec,
 	key *keypool.Key, base *jsengine.CtxDoc, stage string, def *callSpec,
-) (*stepResult, *protocol.GatewayError) {
+) (*stepResult, *jsengine.Snapshot, *protocol.GatewayError) {
 	call := def
 	var sess *jsengine.Session
 	if lp.HasHooks {
 		s, err := acquire(lp)
 		if err != nil {
-			return nil, protocol.AsGateway(err, "js_pool_busy")
+			return nil, nil, protocol.AsGateway(err, "js_pool_busy")
 		}
 		sess = s
 		defer sess.Release()
 
 		base.Stage = stage
 		if err := jsengine.InitSession(sess, base); err != nil {
-			return nil, protocol.NewError(protocol.ClassAdapter, "ctx_init", err.Error())
+			return nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_init", err.Error())
 		}
 		reqDoc := jsengine.RequestDoc{
 			URL: call.URL, BaseURL: spec.BaseURL, Method: call.Method,
 			Headers: call.Headers, Query: call.Query, Body: bodyOf(call.Body),
 		}
 		if err := sess.SetCtxField("request", reqDoc); err != nil {
-			return nil, protocol.NewError(protocol.ClassAdapter, "ctx_request", err.Error())
+			return nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_request", err.Error())
 		}
 		if _, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookBeforeUpstream); ge != nil {
-			return nil, ge
+			return nil, nil, ge
 		}
 		rb, err := jsengine.ReadCtx(sess)
 		if err != nil {
-			return nil, protocol.NewError(protocol.ClassAdapter, "ctx_read", err.Error())
+			return nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_read", err.Error())
 		}
 		if rb.Request != nil {
 			call = &callSpec{
@@ -184,12 +187,12 @@ func (r *Runner) runStep(ctx context.Context, lp *provider.LoadedProvider, spec 
 
 	// Auth runs on the final request, after the adapter shaped it.
 	if err := r.applyAuth(ctx, spec, key, call); err != nil {
-		return nil, protocol.NewError(protocol.ClassAdapter, "auth_failed", err.Error())
+		return nil, nil, protocol.NewError(protocol.ClassAdapter, "auth_failed", err.Error())
 	}
 
 	res, ge := r.invoke(ctx, spec, call)
 	if ge != nil {
-		return nil, ge
+		return nil, nil, ge
 	}
 
 	if sess != nil {
@@ -197,7 +200,7 @@ func (r *Runner) runStep(ctx context.Context, lp *provider.LoadedProvider, spec 
 		_ = sess.SetCtxField("response", res.Response)
 		ret, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookAfterUpstream)
 		if ge != nil {
-			return nil, ge
+			return nil, nil, ge
 		}
 		if u := jsengine.UsageOf(ret); u != nil {
 			res.Usage = u
@@ -206,7 +209,7 @@ func (r *Runner) runStep(ctx context.Context, lp *provider.LoadedProvider, spec 
 		res.Settle = jsengine.SettleRequested(ret)
 		rb, err := jsengine.ReadCtx(sess)
 		if err != nil {
-			return nil, protocol.NewError(protocol.ClassAdapter, "ctx_read", err.Error())
+			return nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_read", err.Error())
 		}
 		res.Async = rb.Async
 		if res.Async != nil && res.Async.Settle {
@@ -216,7 +219,11 @@ func (r *Runner) runStep(ctx context.Context, lp *provider.LoadedProvider, spec 
 			res.Usage = rb.Usage
 		}
 	}
-	return res, nil
+	var snap *jsengine.Snapshot
+	if sess != nil {
+		snap, _ = jsengine.CaptureSnapshot(sess)
+	}
+	return res, snap, nil
 }
 
 // invoke sends the HTTP call and parses the answer.

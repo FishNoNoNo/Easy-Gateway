@@ -28,12 +28,8 @@ func (r *Runner) applyTerminal(ctx context.Context, job *store.AsyncJob, spec *p
 	if res.Size != "" {
 		job.Size = res.Size
 	}
-	if res.NeedsContent || len(res.URLs) > 0 || resp != nil || usage != nil {
+	if len(res.URLs) > 0 || resp != nil || usage != nil {
 		job.Result = taskResultJSON(res.URLs, job.Size, resp, usage)
-	}
-	// Resolve artifacts that the poll marked as not directly usable.
-	if res.NeedsContent {
-		r.resolveContent(ctx, job)
 	}
 	if res.Error != nil {
 		job.Error, _ = json.Marshal(res.Error)

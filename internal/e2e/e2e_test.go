@@ -269,29 +269,6 @@ func (h *harness) get(t *testing.T, path string) (*http.Response, []byte) {
 	return resp, b
 }
 
-// getNoRedirect reads a response without following its Location.
-func (h *harness) getNoRedirect(t *testing.T, path string) (*http.Response, []byte) {
-	t.Helper()
-	req, err := http.NewRequest("GET", h.srv.URL+path, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+h.gatewayKey)
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
-	return resp, b
-}
-
 func (h *harness) usedMicros(t *testing.T) int64 {
 	t.Helper()
 	u, err := h.store.GetUser(context.Background(), h.userID)

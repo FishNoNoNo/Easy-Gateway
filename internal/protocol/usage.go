@@ -58,12 +58,3 @@ type StreamEvent struct {
 	// Data is the raw payload written after "data: ".
 	Data []byte
 }
-
-// ContentResult is the result of the content phase: where the artifact lives.
-// Go downloads it; the adapter never performs network IO.
-type ContentResult struct {
-	URL         string
-	Headers     map[string]string
-	Filename    string
-	ContentType string
-}

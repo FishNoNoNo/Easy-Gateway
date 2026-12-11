@@ -239,18 +239,17 @@ DSN 注意事项：
 ```text
 POST /v1/chat/completions        POST /v1/responses
 POST /v1/embeddings              POST /v1/images/generations
-GET  /v1/images/generations/{id} GET  /v1/images/generations/{id}/content
+GET  /v1/images/generations/{id}
 POST /v1/images/edits            POST /v1/audio/speech
 POST /v1/audio/transcriptions    POST /v1/audio/translations
 POST /v1/videos                  GET  /v1/videos/{id}
-GET  /v1/videos/{id}/content
 POST /v1/moderations             POST /v1/rerank
 GET  /v1/models                  GET  /v1/models/{model...}
 POST /v1/raw/{provider}/{path...}
 ```
 
 `/v1/images/generations` 与 `/v1/videos` 是同一套任务入口：适配器声明异步时返回任务对象，
-客户端用 `{id}` 查询、用 `/content` 取产物；没声明时一次请求直接返回上游响应。
+客户端用 `{id}` 查询，产物地址在任务对象的 `result` 数组里；没声明时一次请求直接返回上游响应。
 
 > **反向代理后部署**：后台「游乐场」调用的是本进程自己的 `/v1`，默认用 `EG_LISTEN`
 > 的内网地址，**不使用请求的 Host**。若前面有终止 TLS 的代理，http 访问公网域名通常会被

@@ -8,7 +8,6 @@
 //	create   worker sends the first upstream call of a task
 //	poll     worker polls an existing task
 //	query    a client read is answered from the task table
-//	content  a client reads a task artifact
 //	callback an upstream called the gateway back
 //	settle   the task is priced
 package jobrunner
@@ -375,15 +374,14 @@ func valueMap(v url.Values) map[string]string {
 }
 
 // jobSnapshot is the ctx frozen at create time, plus what the worker needs to
-// rebuild the first upstream call without the client's request.
+// rebuild the first upstream call without the client's request. It is
+// rewritten after every worker call, so hook-written ctx state survives.
 type jobSnapshot struct {
 	*jsengine.Snapshot
 	Endpoint string `json:"endpoint,omitempty"`
 	// BaseURL is the provider base URL the client call resolved (operator
 	// overrides included); the worker may be on another instance.
 	BaseURL string `json:"baseUrl,omitempty"`
-	// AsyncJobID is the upstream task id once the create call returned one.
-	AsyncJobID string `json:"asyncJobId,omitempty"`
 }
 
 func decodeJobSnapshot(job *store.AsyncJob) *jobSnapshot {
@@ -403,6 +401,29 @@ func encodeJobSnapshot(s *jobSnapshot) json.RawMessage {
 	}
 	b, _ := json.Marshal(s)
 	return b
+}
+
+// carryForward freezes the adapter ctx back into the task's snapshot after a
+// worker call, so whatever a hook wrote — ctx.state, ctx.async markers like
+// needsContent, counters — is still there on the next poll, on any instance.
+//
+// The row itself is written by the caller's normal UpdateJobProgress /
+// FinishJob; this only replaces the snapshot payload they carry.
+func (r *Runner) carryForward(job *store.AsyncJob, frozen *jsengine.Snapshot) {
+	if frozen == nil {
+		return
+	}
+	prev := decodeJobSnapshot(job)
+	next := &jobSnapshot{Snapshot: frozen}
+	if prev != nil {
+		// A worker call has no client request; keep the create-time one, which
+		// the render hooks still read as ctx.client.
+		frozen.Client = prev.Client
+		next.Endpoint = prev.Endpoint
+		next.BaseURL = prev.BaseURL
+	}
+	frozen.Stage = jsengine.StagePoll
+	job.CtxSnapshot = encodeJobSnapshot(next)
 }
 
 // usageOf reads the runtime usage a worker stored with the task result.
@@ -586,10 +607,6 @@ func (r *Runner) jobKind(job *store.AsyncJob) string {
 // KindOf is the task's kind, for the ingress layer to keep one collection's
 // routes from reading another's tasks.
 func (r *Runner) KindOf(job *store.AsyncJob) string { return r.jobKind(job) }
-
-// ResultURLs is the artifact list a task stored, for the ingress layer's
-// redirect fallback.
-func ResultURLs(job *store.AsyncJob) []string { return resultURLs(job.Result) }
 
 // upstreamResponseOf returns the upstream answer stored with a synchronous
 // task, mounted as ctx.response when the row is rendered.

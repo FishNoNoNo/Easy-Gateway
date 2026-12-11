@@ -74,8 +74,6 @@ declare type Stage =
   | 'query'
   /** worker 轮询上游 */
   | 'poll'
-  /** 解析任务产物（客户端下载，或 worker 结算前自行解析） */
-  | 'content'
   /** 上游回调 */
   | 'callback'
   /** 结算 */
@@ -226,19 +224,8 @@ declare interface ResponseSlot {
   json?: any
   /** 原始文本 */
   text?: string
-  /** 二进制（仅 content 阶段） */
-  bytes?: Uint8Array
   /** 保留字段，Go 不读 */
   canonical?: any
-}
-
-declare interface ContentSlot {
-  url: string
-  headers?: Record<string, string>
-  filename?: string
-  contentType?: string
-  /** true 表示由网关代理下载，而不是 302 让客户端自己去取 */
-  binary?: boolean
 }
 
 /**
@@ -275,7 +262,7 @@ declare interface AsyncCtx {
   /** 第几次轮询，从 1 开始 */
   attempt?: number
   previousStatus?: JobStatus
-  /** 产物地址需经 content 阶段解析 */
+  /** 适配器自用的标记：上游要用 content 端点另取结果。Go 只透传，不做处理 */
   needsContent?: boolean
   /** 置 true 让 Go 现在就结算（即使没给终态） */
   settle?: boolean
@@ -302,18 +289,8 @@ declare interface AsyncCreateResult {
 }
 
 declare interface AsyncPollResult extends AsyncCreateResult {
-  /** 继续轮询，即使 status 看起来是终态 */
-  keepPolling?: boolean
-  /** true 表示 urls 还需要 content 阶段解析 */
+  /** 适配器自用的标记：上游要用 content 端点另取结果。Go 只透传，不做处理 */
   needsContent?: boolean
-}
-
-declare interface AsyncContentResult {
-  url: string
-  headers?: Record<string, string>
-  filename?: string
-  contentType?: string
-  binary?: boolean
 }
 
 /** onUpstreamCallback 的 ctx.callback */
@@ -366,7 +343,6 @@ declare interface Ctx {
   body: any
   state: object
   response?: ResponseSlot
-  content?: ContentSlot
   usage?: Usage
   quote?: Quote
   /** 异步任务预扣；onClientRequest 写入 */
@@ -417,14 +393,13 @@ declare interface ProviderSpec {
    * 返回 { body } 或就地改 ctx.body 都能生效。任务式入口在这里写 ctx.reserve 预扣。
    *
    * 不跑的场合：POST 任务的收尾渲染（stage='create' 时 intake 已在创建时跑过），
-   * 以及 worker 自己解析产物（没有客户端请求）。
+   * 以及 worker 自己发起的 create / poll / settle（没有客户端请求）。
    */
   onClientRequest?(ctx: Ctx): { body?: any } | void
   /**
    * 返回客户端前。返回值是客户端响应体：
    *  - query / create：返回值合并到 canonical 任务对象之上
    *  - sync：返回值作为响应体
-   *  - content：返回值可以是 { url, filename, contentType, binary } 产物目标
    */
   beforeResponseClient?(ctx: Ctx): object | void
 
@@ -532,7 +507,6 @@ declare interface AsyncJobSpec {
     statusMap: Record<string, string>
   }
   webhook?: { header?: string; encoding?: 'hex' | 'base64'; prefix?: string }
-  content?: { pathTemplate: string; method?: string; binary?: boolean }
 }
 
 declare interface HealthResult {

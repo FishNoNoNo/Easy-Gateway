@@ -253,56 +253,64 @@ func TestEndToEndVideoTaskStyle(t *testing.T) {
 	}
 }
 
-// needsContentAdapter marks its poll result for the content stage.
-const needsContentAdapter = `defineProvider({
-  apiVersion: 1, id: 'nc', name: 'NC', baseUrl: '{{UPSTREAM}}',
+// ctxCarryAdapter proves ctx state survives between worker calls: a poll reads
+// whatever the previous poll wrote (a marker and a counter) and switches the
+// upstream path when the marker is set.
+const ctxCarryAdapter = `defineProvider({
+  apiVersion: 1, id: 'cc', name: 'CC', baseUrl: '{{UPSTREAM}}',
   auth: { type: 'bearer' },
   asyncDefaults: { intervalMs: 20, maxIntervalMs: 50, timeoutMs: 20000 },
-  models: [{ id: 'nc-a', kind: 'video', pricing: { currency: 'USD', perSecond: 0.1 } }],
-  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream', 'beforeResponseClient'],
+  models: [{ id: 'cc-a', kind: 'video', pricing: { currency: 'USD', perSecond: 0.1 } }],
+  hooks: ['onClientRequest', 'beforeRequestUpstream', 'afterRequestUpstream'],
   onClientRequest(ctx) { ctx.async.enabled = true },
   beforeRequestUpstream(ctx) {
-    if (ctx.stage === 'poll') {
-      return { method: 'GET', url: ctx.provider.baseUrl + '/v1/videos/' + encodeURIComponent(ctx.async.jobId) }
+    if (ctx.stage !== 'poll') {
+      return { method: 'POST', url: ctx.provider.baseUrl + '/v1/videos', body: ctx.body }
     }
-    return { method: 'POST', url: ctx.provider.baseUrl + '/v1/videos', body: ctx.body }
+    const job = encodeURIComponent(ctx.async.jobId)
+    // needsContent was written by the previous poll; it picks the content path.
+    const path = ctx.async.needsContent ? '/v1/videos/' + job + '/content' : '/v1/videos/' + job
+    gw.log('info', 'poll', { n: ctx.state.polls, needsContent: ctx.async.needsContent, path: path })
+    return { method: 'GET', url: ctx.provider.baseUrl + path }
   },
   afterRequestUpstream(ctx) {
     const d = ctx.response.json || {}
     if (ctx.stage === 'create') {
       return { jobId: d.task_id, status: 'queued' }
     }
-    if (d.status === 'done') {
-      // The upstream link is only a handle; the content stage signs the real one.
-      return { status: 'completed', urls: ['https://cdn/raw-' + d.id], needsContent: true, settle: true }
+    // Count polls across ctx rebuilds.
+    ctx.state.polls = (ctx.state.polls || 0) + 1
+    if (d.url) {
+      return { status: 'completed', urls: [d.url], settle: true }
     }
-    return { status: 'in_progress' }
-  },
-  beforeResponseClient(ctx) {
-    if (ctx.stage !== 'content') return undefined
-    return { url: 'https://cdn/signed.mp4?token=abc', contentType: 'video/mp4' }
+    // Not terminal: mark that the next poll must ask the content endpoint.
+    return { status: 'in_progress', needsContent: true }
   }
 })`
 
-func TestEndToEndNeedsContentResolvedByPollWorker(t *testing.T) {
-	var contentCalls atomic.Int32
+// TestEndToEndCtxStateSurvivesPolls: whatever a hook writes to ctx — a marker,
+// a counter — is still there on the next poll. The snapshot is rewritten after
+// every worker call, so it also works across instances.
+func TestEndToEndCtxStateSurvivesPolls(t *testing.T) {
+	var statusPolls, contentPolls atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == "POST" && r.URL.Path == "/v1/videos":
 			_, _ = w.Write([]byte(`{"task_id":"t9"}`))
 		case r.Method == "GET" && r.URL.Path == "/v1/videos/t9":
-			_, _ = w.Write([]byte(`{"status":"done","id":"t9"}`))
-		case r.Method == "GET" && r.URL.Path == "/cdn/signed.mp4":
-			contentCalls.Add(1)
-			_, _ = w.Write([]byte("VIDEOBYTES"))
+			statusPolls.Add(1)
+			_, _ = w.Write([]byte(`{"status":"rendering"}`))
+		case r.Method == "GET" && r.URL.Path == "/v1/videos/t9/content":
+			contentPolls.Add(1)
+			_, _ = w.Write([]byte(`{"url":"https://cdn/final.mp4"}`))
 		default:
 			w.WriteHeader(404)
 		}
 	}))
 	defer up.Close()
 
-	h := newHarness(t, map[string]string{"nc": needsContentAdapter}, up.URL)
-	resp, body := h.post(t, "/v1/videos", `{"model":"nc-a","prompt":"x"}`)
+	h := newHarness(t, map[string]string{"cc": ctxCarryAdapter}, up.URL)
+	resp, body := h.post(t, "/v1/videos", `{"model":"cc-a","prompt":"x"}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("create %d %s", resp.StatusCode, body)
 	}
@@ -310,7 +318,6 @@ func TestEndToEndNeedsContentResolvedByPollWorker(t *testing.T) {
 	_ = json.Unmarshal(body, &created)
 	id, _ := created["id"].(string)
 
-	// Wait for the poll worker to reach the terminal state.
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		row, err := h.store.GetJob(context.Background(), id)
@@ -323,34 +330,44 @@ func TestEndToEndNeedsContentResolvedByPollWorker(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	// The stored result holds the link the content stage minted, not the raw one.
-	_, body = h.get(t, "/v1/videos/"+id)
-	var job map[string]any
-	if err := json.Unmarshal(body, &job); err != nil {
+	// The marker written by poll 1 sent poll 2 to the content endpoint.
+	if contentPolls.Load() == 0 {
+		t.Fatal("needsContent from the previous poll did not reach the next one")
+	}
+	if statusPolls.Load() != 1 {
+		t.Fatalf("status polls %d, want 1 (the rest go to content)", statusPolls.Load())
+	}
+	// The counter kept across rebuilds reached 2 (one status, one content).
+	row, err := h.store.GetJob(context.Background(), id)
+	if err != nil {
 		t.Fatal(err)
 	}
-	want := "https://cdn/signed.mp4?token=abc"
+	snap := snapshotState(t, row.CtxSnapshot)
+	if got, _ := snap["polls"].(float64); got != 2 {
+		t.Fatalf("ctx.state.polls = %v, want 2 across polls: %v", snap["polls"], snap)
+	}
+
+	_, body = h.get(t, "/v1/videos/"+id)
+	job := mustMap(t, body)
 	res, _ := job["result"].([]any)
-	if len(res) != 1 || res[0] != want {
-		t.Fatalf("poll result %v, want the signed link %s: %s", job["result"], want, body)
+	if len(res) != 1 || res[0] != "https://cdn/final.mp4" {
+		t.Fatalf("result %v, want the artifact from the content endpoint: %s", job["result"], body)
 	}
 	if _, leaked := job["needsContent"]; leaked {
 		t.Fatalf("internal flag leaked to the client: %s", body)
 	}
-	// /content with a non-binary content stage redirects the client to the
-	// signed link instead of downloading it through the gateway.
-	resp, _ = h.getNoRedirect(t, "/v1/videos/"+id+"/content")
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("content status %d, want 302", resp.StatusCode)
+}
+
+// snapshotState reads ctx.state out of a stored job snapshot.
+func snapshotState(t *testing.T, raw json.RawMessage) map[string]any {
+	t.Helper()
+	var snap struct {
+		State map[string]any `json:"state"`
 	}
-	if loc := resp.Header.Get("Location"); loc != want {
-		t.Fatalf("content location %q, want %q", loc, want)
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
 	}
-	// The poll worker already resolved the link at terminal time, so the
-	// content stage must not have to fetch the artifact.
-	if contentCalls.Load() != 0 {
-		t.Fatalf("content artifact fetched %d times, want 0", contentCalls.Load())
-	}
+	return snap.State
 }
 
 // stageAwareAdapter records the stage every client-facing hook ran under, so a

@@ -44,7 +44,7 @@ type Limits struct {
 // Routes mounts every public endpoint.
 //
 // Two families: single.go serves request/response kinds, tasks.go serves the
-// task kinds (image/video) and their read/artifact routes.
+// task kinds (image/video) and their read routes.
 func (s *Server) Routes(r *gin.Engine) {
 	v1 := r.Group("/v1")
 
