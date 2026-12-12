@@ -65,7 +65,12 @@ func (s *Server) handleRaw(c *gin.Context) {
 	_, _ = c.Writer.Write(res.Body)
 }
 
-// writeStream flushes SSE frames as they arrive.
+// writeStream flushes SSE frames as they arrive. A comment frame is written as
+// an SSE comment so keep-alives stay out of the client's data path.
+//
+// Multi-line data must be re-split into one "data:" line per line: a bare
+// newline inside a frame would end the field, and the client would receive a
+// truncated payload (an unterminated JSON object).
 func writeStream(c *gin.Context, res engine.Result) {
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
@@ -74,11 +79,19 @@ func writeStream(c *gin.Context, res engine.Result) {
 	c.Status(res.Status)
 	c.Writer.Flush()
 	for ev := range res.Stream {
+		if ev.Comment != "" {
+			_, _ = fmt.Fprintf(c.Writer, ": %s\n\n", ev.Comment)
+			c.Writer.Flush()
+			continue
+		}
 		if ev.Event != "" {
 			_, _ = fmt.Fprintf(c.Writer, "event: %s\n", ev.Event)
 		}
 		if len(ev.Data) > 0 {
-			_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", ev.Data)
+			for _, line := range strings.Split(string(ev.Data), "\n") {
+				_, _ = fmt.Fprintf(c.Writer, "data: %s\n", line)
+			}
+			_, _ = io.WriteString(c.Writer, "\n")
 		} else {
 			_, _ = io.WriteString(c.Writer, "\n")
 		}

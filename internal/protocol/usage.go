@@ -57,4 +57,9 @@ type StreamEvent struct {
 	Event string
 	// Data is the raw payload written after "data: ".
 	Data []byte
+	// Comment is written as an SSE comment line (": text") instead of a data
+	// field. Keep-alives use it: a comment is legal between any two frames and
+	// every client skips it, whereas a data field would be handed to the
+	// client's JSON decoder and fail the stream.
+	Comment string
 }

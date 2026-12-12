@@ -532,3 +532,40 @@ func TestStreamClientCancelIsRecorded(t *testing.T) {
 		t.Fatalf("error_code %q", row.ErrorCode)
 	}
 }
+
+// TestStreamKeepAliveIsComment: while the upstream is silent the loop must emit
+// a comment frame, not a data payload the client would try to parse as JSON.
+func TestStreamKeepAliveIsComment(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"a"}}]}`+"\n\n")
+		fl.Flush()
+		time.Sleep(80 * time.Millisecond) // idle long enough for a heartbeat
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		fl.Flush()
+	}))
+	defer up.Close()
+
+	eng := setup(t, map[string]*provider.LoadedProvider{"z": buildProvider(t, "z", zeroJSSrc(up.URL), false)})
+	eng.cfg.Heartbeat = 20 * time.Millisecond
+
+	req := &protocol.CanonicalRequest{Model: "chat-z", Kind: protocol.KindChat, Stream: true}
+	req.SetRawBody([]byte(`{"model":"chat-z","stream":true,"messages":[]}`))
+	res, err := eng.Do(context.Background(), Request{TraceID: "keepalive", Req: req, Stream: true})
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	sawComment := false
+	for ev := range res.Stream {
+		if ev.Comment == "ping" {
+			sawComment = true
+			if len(ev.Data) != 0 || ev.Event != "" {
+				t.Fatalf("keep-alive carries data %q / event %q", ev.Data, ev.Event)
+			}
+		}
+	}
+	if !sawComment {
+		t.Fatal("no keep-alive frame while the upstream was idle")
+	}
+}

@@ -142,6 +142,35 @@ func TestWriteStreamFrames(t *testing.T) {
 	}
 }
 
+// TestWriteStreamKeepAliveIsComment: the keep-alive must leave as an SSE
+// comment. Written as a data field it reaches the client's JSON decoder, which
+// fails the whole stream ("malformed server-sent event JSON").
+func TestWriteStreamKeepAliveIsComment(t *testing.T) {
+	ch := make(chan protocol.StreamEvent, 1)
+	ch <- protocol.StreamEvent{Comment: "ping"}
+	close(ch)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	writeStream(c, engine.Result{Status: 200, Stream: ch})
+	if got := w.Body.String(); got != ": ping\n\n" {
+		t.Fatalf("keep-alive frame %q, want an SSE comment", got)
+	}
+}
+
+// TestWriteStreamSplitsMultiLineData: an SSE data field cannot contain a raw
+// newline, or the client sees a truncated payload.
+func TestWriteStreamSplitsMultiLineData(t *testing.T) {
+	ch := make(chan protocol.StreamEvent, 1)
+	ch <- protocol.StreamEvent{Data: []byte("{\"a\":\n1}")}
+	close(ch)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	writeStream(c, engine.Result{Status: 200, Stream: ch})
+	if got := w.Body.String(); got != "data: {\"a\":\ndata: 1}\n\n" {
+		t.Fatalf("multi-line data frame %q", got)
+	}
+}
+
 func TestGatewayKeyMintIsDeterministic(t *testing.T) {
 	k, err := secure.MintGatewayKey("pepper")
 	if err != nil {

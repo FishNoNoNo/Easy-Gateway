@@ -122,7 +122,7 @@ func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req 
 			return
 		case <-heartbeat.C:
 			select {
-			case out <- protocol.StreamEvent{Event: "", Data: []byte(": ping")}:
+			case out <- protocol.StreamEvent{Comment: "ping"}:
 			default:
 			}
 		case f, ok := <-frames:
