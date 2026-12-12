@@ -1,0 +1,20 @@
+{
+  "title": "Settings",
+  "description": "Global configuration and FX rate",
+  "tabBilling": "Billing",
+  "tabRaw": "Advanced (JSON)",
+  "fxSaved": "FX rate saved",
+  "saved": "Saved",
+  "saveFailed": "Save failed",
+  "mustBeJson": "Must be a JSON object",
+  "rawTitle": "Global settings",
+  "rawDesc": "Key/value pairs not yet covered by a structured form live here; make sure the JSON is valid before saving",
+  "columns": {
+    "fx": "FX rate",
+    "fxDesc": "Ledgers hold micro-USD only; the rate is for display and price conversion",
+    "base": "Base",
+    "quote": "Quote",
+    "rate": "1 {{base}} = ? {{quote}}",
+    "current": "Current: 1 {{base}} = {{rate}} {{quote}} · updated {{time}}"
+  }
+}

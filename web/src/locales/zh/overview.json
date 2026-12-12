@@ -1,0 +1,79 @@
+{
+  "title": "概览",
+  "description": "用量、成本与健康状态",
+  "range": {
+    "24h": "24 小时",
+    "7d": "7 天",
+    "30d": "30 天"
+  },
+  "byHour": "按小时分桶",
+  "byDay": "按天分桶",
+  "cards": {
+    "requests": "请求数",
+    "requestsHint": "失败 {{failed}} · 处理中 {{pending}}",
+    "successRate": "成功率",
+    "successHint": "平均延迟 {{avg}} · P 最高 {{max}}",
+    "throughput": "吞吐",
+    "throughputHint": "{{rps}} req/s 平均",
+    "cost": "成本",
+    "costHint": "每千次 {{per1k}}",
+    "tokens": "Token 用量",
+    "tokensHint": "输入 {{input}} / 输出 {{output}}",
+    "cache": "缓存命中率",
+    "cacheHint": "命中 {{cached}} / 输入 {{input}}",
+    "latency": "平均首字 / 耗时",
+    "latencyHint": "首字 {{ttfb}} · 耗时 {{avg}}",
+    "retry": "重试率",
+    "retryHint": "{{retried}} 次请求共重试 {{attempts}} 次"
+  },
+  "charts": {
+    "trend": "请求趋势",
+    "trendDesc": "请求、失败、成本与延迟",
+    "seriesRequests": "请求",
+    "seriesErrors": "失败",
+    "seriesCost": "成本 (USD)",
+    "seriesLatency": "平均延迟 (ms)",
+    "models": "模型分布",
+    "modelsDesc": "按请求量",
+    "kinds": "模态分布",
+    "kindsDesc": "按调用类型",
+    "latency": "延迟分布",
+    "latencyDesc": "请求数按耗时区间",
+    "providers": "供应商流量",
+    "providersDesc": "请求数与错误率",
+    "errors": "错误来源",
+    "errorsDesc": "按 error scope"
+  },
+  "tables": {
+    "topModels": "模型用量",
+    "topModelsDesc": "请求、Token 与平均延迟",
+    "failures": "失败 Top",
+    "failuresDesc": "按模型与供应商聚合",
+    "users": "用户用量 Top",
+    "usersDesc": "请求最多的账户",
+    "breakers": "端点熔断",
+    "breakersDesc": "进程内状态，重启清零",
+    "noFailures": "暂无失败",
+    "allClosed": "所有端点均为 closed"
+  },
+  "columns": {
+    "model": "模型",
+    "provider": "供应商",
+    "requests": "请求",
+    "errors": "失败",
+    "cost": "成本",
+    "tokens": "输入 / 输出",
+    "latency": "平均延迟",
+    "user": "用户",
+    "share": "占比",
+    "state": "状态",
+    "errorCode": "错误码"
+  },
+  "scope": {
+    "client": "客户端",
+    "upstream": "上游",
+    "provider": "供应商",
+    "gateway": "网关",
+    "unknown": "未知"
+  }
+}

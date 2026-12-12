@@ -25,11 +25,27 @@ export interface OverviewSummary {
   requests: number
   success: number
   failed: number
+  pending: number
   cost_micros: number
   avg_latency_ms: number
+  max_latency_ms: number
+  avg_ttfb_ms: number
   input_tokens: number
   output_tokens: number
+  /** Subsets of input_tokens, not extra tokens. */
+  cached_tokens: number
+  cache_write_tokens: number
+  stream_requests: number
+  retried_requests: number
+  retry_attempts: number
+  images: number
+  media_seconds: number
+  chars: number
+  estimated_usage: number
   success_rate: number
+  error_rate: number
+  /** cached_tokens / input_tokens. */
+  cache_hit_rate: number
   throughput_rps: number
 }
 
@@ -38,12 +54,19 @@ export interface SeriesBucket {
   count: number
   cost_micros: number
   error: number
+  input_tokens: number
+  output_tokens: number
+  avg_latency_ms: number
 }
 
 export interface ModelUsage {
   public_model: string
   count: number
+  errors: number
   cost_micros: number
+  avg_latency_ms: number
+  input_tokens: number
+  output_tokens: number
 }
 
 export interface FailureRow {
@@ -51,6 +74,42 @@ export interface FailureRow {
   provider_id: string
   count: number
   error_code: string
+}
+
+export interface KindUsage {
+  kind: string
+  count: number
+  errors: number
+  cost_micros: number
+  input_tokens: number
+  output_tokens: number
+}
+
+export interface ErrorScopeUsage {
+  scope: string
+  count: number
+}
+
+/** One bar of the latency histogram. upper_ms == 0 is the open tail bucket. */
+export interface LatencyBucket {
+  upper_ms: number
+  count: number
+}
+
+export interface ProviderUsage {
+  provider_id: string
+  count: number
+  errors: number
+  cost_micros: number
+  avg_latency_ms: number
+}
+
+export interface UserUsage {
+  user_id: string
+  count: number
+  cost_micros: number
+  input_tokens: number
+  output_tokens: number
 }
 
 export interface Breaker {
@@ -74,8 +133,33 @@ export interface Overview {
   series: SeriesBucket[]
   top_models: ModelUsage[]
   top_failures: FailureRow[]
+  kinds: KindUsage[]
+  error_scopes: ErrorScopeUsage[]
+  latency: LatencyBucket[]
+  providers: ProviderUsage[]
+  /** Global tenant ranking; empty for a non-admin or a scoped view. */
+  top_users: UserUsage[]
   breakers: Breaker[]
   routing: RoutingEntry[]
+}
+
+// ---- public landing page ----
+
+/** Facts the landing page shows before sign-in. Never carries keys or tenants. */
+export interface PublicInfo {
+  version: string
+  providers: number
+  provider_total: number
+  plugins: number
+  models: number
+  model_rows: number
+  kinds: number
+  kind_names: string[]
+  users: number
+  active_keys: number
+  requests_total: number
+  base_path: string
+  endpoints: string[]
 }
 
 // ---- providers ----

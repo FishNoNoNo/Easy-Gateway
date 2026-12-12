@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { ArrowLeft, KeyRound } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
@@ -24,6 +25,7 @@ import type { ApiKey, RequestRow } from '@/types/api'
 export function UserDetailPage() {
   const { id = '' } = useParams()
   const qc = useQueryClient()
+  const { t } = useTranslation(['userDetail', 'common'])
   const [editing, setEditing] = React.useState(false)
 
   const detail = useQuery({ queryKey: ['user', id], queryFn: () => api.user(id) })
@@ -33,10 +35,10 @@ export function UserDetailPage() {
     return (
       <div>
         <Link to="/users" className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground">
-          <ArrowLeft className="h-3.5 w-3.5" /> 返回用户列表
+          <ArrowLeft className="h-3.5 w-3.5" /> {t('back')}
         </Link>
         <div className="rounded-lg border bg-card py-16 text-center text-sm text-muted-foreground">
-          用户不存在或无权访问
+          {t('notFound')}
         </div>
       </div>
     )
@@ -45,72 +47,76 @@ export function UserDetailPage() {
   const { user, summary, keys, requests } = detail.data
 
   const keyColumns: Column<ApiKey>[] = [
-    { key: 'name', header: '名称', cell: (k) => k.name || '(未命名)' },
+    { key: 'name', header: t('columns.name'), cell: (k) => k.name || t('columns.unnamed') },
     {
       key: 'prefix',
-      header: '密钥前缀',
+      header: t('columns.prefix'),
       cell: (k) => (
-        <code className="font-mono text-xs" title="完整密钥只在签发时显示一次">{k.prefix}…</code>
+        <code className="font-mono text-xs" title={t('apiKeys:columns.prefixHint')}>{k.prefix}…</code>
       ),
     },
-    { key: 'status', header: '状态', cell: (k) => <StatusBadge status={k.status} /> },
+    { key: 'status', header: t('columns.status'), cell: (k) => <StatusBadge status={k.status} /> },
     {
       key: 'quota',
-      header: '已用',
+      header: t('columns.used'),
       align: 'right',
       cell: (k) => <span className="tabular-nums">{formatUsd(k.used_micros, 4)}</span>,
     },
-    { key: 'created', header: '创建时间', cell: (k) => <span className="text-xs">{formatTime(k.created_at)}</span> },
+    { key: 'created', header: t('columns.created'), cell: (k) => <span className="text-xs">{formatTime(k.created_at)}</span> },
   ]
 
   const reqColumns: Column<RequestRow>[] = [
-    { key: 'time', header: '时间', cell: (r) => <span className="text-xs">{formatTime(r.created_at)}</span> },
-    { key: 'model', header: '模型', cell: (r) => <span className="font-mono text-xs">{r.public_model}</span> },
-    { key: 'status', header: '状态', cell: (r) => <StatusBadge status={r.status} /> },
-    { key: 'latency', header: '耗时', align: 'right', cell: (r) => formatDuration(r.latency_ms) },
+    { key: 'time', header: t('columns.time'), cell: (r) => <span className="text-xs">{formatTime(r.created_at)}</span> },
+    { key: 'model', header: t('columns.model'), cell: (r) => <span className="font-mono text-xs">{r.public_model}</span> },
+    { key: 'status', header: t('columns.status'), cell: (r) => <StatusBadge status={r.status} /> },
+    { key: 'latency', header: t('columns.latency'), align: 'right', cell: (r) => formatDuration(r.latency_ms) },
     {
       key: 'tokens',
-      header: 'in / out',
+      header: t('columns.tokens'),
       align: 'right',
       cell: (r) => <span className="tabular-nums text-xs">{formatNumber(r.input_tokens)} / {formatNumber(r.output_tokens)}</span>,
     },
-    { key: 'cost', header: '成本', align: 'right', cell: (r) => <span className="tabular-nums">{formatUsd(r.cost_micros, 6)}</span> },
+    { key: 'cost', header: t('columns.cost'), align: 'right', cell: (r) => <span className="tabular-nums">{formatUsd(r.cost_micros, 6)}</span> },
   ]
 
   return (
     <div>
       <Link to="/users" className="mb-3 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-        <ArrowLeft className="h-3.5 w-3.5" /> 返回用户列表
+        <ArrowLeft className="h-3.5 w-3.5" /> {t('back')}
       </Link>
 
       <PageHeader
         title={user.email}
-        description={`${user.id} · ${user.role === 'admin' ? '管理员' : '用户'}`}
+        description={`${user.id} · ${t(`common:role.${user.role}`, { defaultValue: user.role })}`}
         actions={
           <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
-            编辑
+            {t('common:action.edit')}
           </Button>
         }
       />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
-          label="额度"
-          value={user.quota_micros === 0 ? '不限' : formatUsd(user.quota_micros, 2)}
-          hint={`已用 ${formatUsd(user.used_micros, 4)}`}
+          label={t('quota')}
+          value={user.quota_micros === 0 ? t('unlimited') : formatUsd(user.quota_micros, 2)}
+          hint={t('used', { amount: formatUsd(user.used_micros, 4) })}
         />
-        <StatCard label="今日请求" value={formatNumber(summary.today_requests)} hint={`今日成本 ${formatUsd(summary.today_cost_micros, 4)}`} />
-        <StatCard label="API 密钥" value={summary.key_count} hint="有效密钥数" icon={<KeyRound className="h-4 w-4" />} />
-        <StatCard label="最后活跃" value={formatRelative(summary.last_seen)} hint={formatTime(summary.last_seen)} />
+        <StatCard
+          label={t('todayRequests')}
+          value={formatNumber(summary.today_requests)}
+          hint={t('todayCost', { amount: formatUsd(summary.today_cost_micros, 4) })}
+        />
+        <StatCard label={t('apiKeys')} value={summary.key_count} hint={t('validKeys')} icon={<KeyRound className="h-4 w-4" />} />
+        <StatCard label={t('lastSeen')} value={formatRelative(summary.last_seen)} hint={formatTime(summary.last_seen)} />
       </div>
 
       <Card className="mt-4">
-        <CardHeader><CardTitle>该用户的 API 密钥</CardTitle></CardHeader>
+        <CardHeader><CardTitle>{t('keysTitle')}</CardTitle></CardHeader>
         <CardContent className="p-0">
           <DataTable
             columns={keyColumns}
             rows={keys.items}
-            empty="该用户还没有密钥"
+            empty={t('noKeys')}
             rowKey={(k) => k.id}
             page={keys.page}
             pageSize={keys.page_size}
@@ -124,9 +130,9 @@ export function UserDetailPage() {
       <Card className="mt-4">
         <CardHeader>
           <div className="flex items-center justify-between">
-            <CardTitle>最近调用</CardTitle>
+            <CardTitle>{t('requestsTitle')}</CardTitle>
             <Link to={`/requests?user_id=${user.id}`} className="text-xs text-primary hover:underline">
-              查看全部
+              {t('common:action.viewAll')}
             </Link>
           </div>
         </CardHeader>
@@ -134,7 +140,7 @@ export function UserDetailPage() {
           <DataTable
             columns={reqColumns}
             rows={requests.items}
-            empty="该用户还没有调用记录"
+            empty={t('noRequests')}
             rowKey={(r) => r.id}
             page={requests.page}
             pageSize={requests.page_size}
@@ -167,6 +173,7 @@ function EditUserDialog({
   onClose: () => void
   onSaved: () => void
 }) {
+  const { t } = useTranslation(['userDetail', 'common'])
   const [role, setRole] = React.useState(user.role)
   const [status, setStatus] = React.useState(user.status)
   const [quota, setQuota] = React.useState(user.quota_micros / 1e6)
@@ -180,59 +187,59 @@ function EditUserDialog({
         ...(password ? { password } : {}),
       }),
     onSuccess: () => {
-      toast.success('已保存')
+      toast.success(t('saved'))
       onSaved()
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '保存失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('saveFailed')),
   })
 
   return (
     <Dialog
       open
       onClose={onClose}
-      title={`编辑用户 · ${user.email}`}
+      title={t('editTitle', { email: user.email })}
       footer={
         <>
-          <Button variant="outline" onClick={onClose}>取消</Button>
-          <Button onClick={() => save.mutate()} disabled={save.isPending}>保存</Button>
+          <Button variant="outline" onClick={onClose}>{t('common:action.cancel')}</Button>
+          <Button onClick={() => save.mutate()} disabled={save.isPending}>{t('common:action.save')}</Button>
         </>
       }
     >
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1.5">
-            <Label>角色</Label>
+            <Label>{t('form.role')}</Label>
             <Select value={role} onValueChange={setRole}>
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="user">用户</SelectItem>
-                <SelectItem value="admin">管理员</SelectItem>
+                <SelectItem value="user">{t('common:role.user')}</SelectItem>
+                <SelectItem value="admin">{t('common:role.admin')}</SelectItem>
               </SelectContent>
             </Select>
           </div>
           <div className="space-y-1.5">
-            <Label>状态</Label>
+            <Label>{t('form.status')}</Label>
             <Select value={status} onValueChange={setStatus}>
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="active">已启用</SelectItem>
-                <SelectItem value="disabled">已禁用</SelectItem>
+                <SelectItem value="active">{t('common:status.active')}</SelectItem>
+                <SelectItem value="disabled">{t('common:status.disabled')}</SelectItem>
               </SelectContent>
             </Select>
           </div>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1.5">
-            <Label>额度（USD，0 = 不限）</Label>
+            <Label>{t('form.quota')}</Label>
             <Input type="number" value={quota} onChange={(e) => setQuota(Number(e.target.value))} />
           </div>
           <div className="space-y-1.5">
-            <Label>RPM（0 = 不限）</Label>
+            <Label>{t('form.rpm')}</Label>
             <Input type="number" value={rpm} onChange={(e) => setRPM(Number(e.target.value))} />
           </div>
         </div>
         <div className="space-y-1.5">
-          <Label>重置密码（留空则不修改）</Label>
+          <Label>{t('form.resetPassword')}</Label>
           <Input
             type="password"
             name="admin-reset-password"

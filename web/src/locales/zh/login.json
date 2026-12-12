@@ -1,0 +1,12 @@
+{
+  "subtitle": "登录管理后台",
+  "email": "邮箱",
+  "emailPlaceholder": "请输入邮箱",
+  "password": "密码",
+  "passwordPlaceholder": "请输入密码",
+  "remember": "记住账号密码",
+  "submit": "登录",
+  "submitting": "登录中…",
+  "failed": "登录失败",
+  "footnote": "首次启动的管理员密码打印在服务端 stderr；忘记可用 egw --reset-admin 重置。勾选「记住账号密码」后，凭据仅保存在本机浏览器。"
+}

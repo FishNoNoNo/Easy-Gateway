@@ -1,0 +1,30 @@
+{
+  "title": "用户",
+  "description": "租户账户、额度与密钥归属",
+  "new": "新建用户",
+  "searchPlaceholder": "搜索邮箱，回车确认",
+  "allRoles": "全部角色",
+  "empty": "还没有用户",
+  "created": "用户已创建",
+  "createFailed": "创建失败",
+  "updatedFailed": "更新失败",
+  "cannotDisableSelf": "不能停用当前登录的账户",
+  "createTitle": "新建用户",
+  "columns": {
+    "user": "用户",
+    "role": "角色",
+    "enabled": "启用",
+    "quota": "额度 / 已用",
+    "keys": "密钥",
+    "today": "今日请求 / 成本",
+    "lastSeen": "最后活跃",
+    "created": "创建时间"
+  },
+  "form": {
+    "email": "邮箱",
+    "password": "密码",
+    "role": "角色",
+    "quota": "额度（USD）",
+    "rpm": "RPM"
+  }
+}

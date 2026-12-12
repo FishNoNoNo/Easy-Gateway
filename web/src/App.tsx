@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AppShell } from '@/components/layout/app-shell'
 import { useAuth, isSignedIn } from '@/hooks/auth'
+import { LandingPage } from '@/pages/landing'
 import { LoginPage } from '@/pages/login'
 import { OverviewPage } from '@/pages/overview'
 import { PlaygroundPage } from '@/pages/playground'
@@ -23,7 +24,15 @@ export function App() {
   const isAdmin = auth.role === 'admin'
   const blocked = !isAdmin && ADMIN_PATHS.some((p) => location.pathname.startsWith(p))
 
+  // The root path is a public landing page whether or not a session exists; it
+  // links into the console. It renders even before the session check settles,
+  // since it needs no session.
+  if (location.pathname === '/') {
+    return <LandingPage />
+  }
+
   if (!auth.ready) return null
+
   if (!isSignedIn(auth)) {
     return (
       <Routes>

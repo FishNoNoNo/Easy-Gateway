@@ -1,0 +1,42 @@
+{
+  "title": "API keys",
+  "description": "Credentials clients use to call the gateway's /v1 surface; the full key is shown only once at issuance",
+  "issue": "Issue key",
+  "allUsers": "All users",
+  "selfHint": "Your own keys are shown by default",
+  "empty": "No API keys yet. Click \"Issue key\" to create one for a user.",
+  "revoked": "Revoked",
+  "revokeFailed": "Revoke failed",
+  "updatedFailed": "Update failed",
+  "revokeConfirm": "Revoke key \"{{name}}\"? This cannot be undone.",
+  "issuedTitle": "Key created",
+  "issuedDesc": "The full key is shown only this once. Save it now.",
+  "createFailed": "Creation failed",
+  "createTitle": "Issue API key",
+  "currentAccount": "Current account",
+  "selectUser": "Select a user",
+  "namePlaceholder": "e.g. prod-server",
+  "saved": "Saved",
+  "saveFailed": "Save failed",
+  "editTitle": "Edit key · {{prefix}}…",
+  "hashNote": "Used quota and the hash cannot be changed; revoke and reissue to rotate the key.",
+  "columns": {
+    "name": "Name",
+    "unnamed": "(unnamed)",
+    "testKey": "Test key",
+    "prefix": "Key prefix",
+    "prefixHint": "The full key is shown only once at issuance",
+    "status": "Enabled",
+    "quota": "Quota / used",
+    "rpm": "RPM",
+    "created": "Created"
+  },
+  "subject": "key",
+  "form": {
+    "owner": "Owner",
+    "name": "Name",
+    "quota": "Quota (USD, 0 = unlimited)",
+    "rpm": "RPM (0 = unlimited)",
+    "status": "Status"
+  }
+}

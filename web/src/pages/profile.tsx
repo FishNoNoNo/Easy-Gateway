@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { PageHeader } from '@/components/page-header'
 import { StatCard } from '@/components/common/stat-card'
@@ -12,46 +13,50 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/lib/endpoints'
 import { ApiError } from '@/lib/api'
 import { formatTime, formatUsd } from '@/lib/format'
-import type { Profile } from '@/types/api'
 
 export function ProfilePage() {
+  const { t } = useTranslation(['profile', 'common'])
   const profile = useQuery({ queryKey: ['profile'], queryFn: api.profile })
 
   if (profile.isLoading) return <Skeleton className="h-72" />
   if (profile.isError || !profile.data) {
-    return <div className="rounded-lg border bg-card py-16 text-center text-sm text-muted-foreground">无法加载个人信息</div>
+    return <div className="rounded-lg border bg-card py-16 text-center text-sm text-muted-foreground">{t('loadFailed')}</div>
   }
 
   const p = profile.data
 
   return (
     <div>
-      <PageHeader title="个人资料" description="你的账户信息与额度" />
+      <PageHeader title={t('title')} description={t('description')} />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
-          label="额度"
-          value={p.quota_micros === 0 ? '不限' : formatUsd(p.quota_micros, 2)}
-          hint={`已用 ${formatUsd(p.used_micros, 4)}`}
+          label={t('quota')}
+          value={p.quota_micros === 0 ? t('unlimited') : formatUsd(p.quota_micros, 2)}
+          hint={t('used', { amount: formatUsd(p.used_micros, 4) })}
         />
-        <StatCard label="角色" value={p.role === 'admin' ? '管理员' : '用户'} hint={<Badge variant={p.status === 'active' ? 'success' : 'danger'}>{p.status === 'active' ? '已启用' : '已禁用'}</Badge>} />
-        <StatCard label="RPM" value={p.rpm_limit || '不限'} hint="每分钟请求上限" />
-        <StatCard label="创建时间" value={formatTime(p.created_at).slice(0, 10)} hint={p.id} />
+        <StatCard
+          label={t('role')}
+          value={t(`common:role.${p.role}`, { defaultValue: p.role })}
+          hint={<Badge variant={p.status === 'active' ? 'success' : 'danger'}>{t(`common:status.${p.status}`, { defaultValue: p.status })}</Badge>}
+        />
+        <StatCard label={t('rpm')} value={p.rpm_limit || t('unlimited')} hint={t('rpmHint')} />
+        <StatCard label={t('created')} value={formatTime(p.created_at).slice(0, 10)} hint={p.id} />
       </div>
 
       <Card className="mt-4">
         <CardHeader>
-          <CardTitle>账户</CardTitle>
-          <CardDescription>邮箱与角色由管理员维护</CardDescription>
+          <CardTitle>{t('account')}</CardTitle>
+          <CardDescription>{t('accountDesc')}</CardDescription>
         </CardHeader>
         <CardContent>
           <dl className="grid gap-3 sm:grid-cols-2">
             <div>
-              <dt className="text-xs text-muted-foreground">邮箱</dt>
+              <dt className="text-xs text-muted-foreground">{t('email')}</dt>
               <dd className="text-sm">{p.email}</dd>
             </div>
             <div>
-              <dt className="text-xs text-muted-foreground">用户 ID</dt>
+              <dt className="text-xs text-muted-foreground">{t('userID')}</dt>
               <dd className="font-mono text-sm">{p.id}</dd>
             </div>
           </dl>
@@ -64,6 +69,7 @@ export function ProfilePage() {
 }
 
 function ChangePasswordCard() {
+  const { t } = useTranslation(['profile', 'common'])
   const [current, setCurrent] = React.useState('')
   const [next, setNext] = React.useState('')
   const [confirm, setConfirm] = React.useState('')
@@ -71,12 +77,12 @@ function ChangePasswordCard() {
   const save = useMutation({
     mutationFn: () => api.changePassword({ current_password: current, new_password: next }),
     onSuccess: () => {
-      toast.success('密码已修改，请重新登录')
+      toast.success(t('passwordChanged'))
       setCurrent('')
       setNext('')
       setConfirm('')
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '修改失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('passwordFailed')),
   })
 
   const mismatch = confirm !== '' && next !== confirm
@@ -86,27 +92,27 @@ function ChangePasswordCard() {
   return (
     <Card className="mt-4">
       <CardHeader>
-        <CardTitle>修改密码</CardTitle>
-        <CardDescription>需要验证当前密码</CardDescription>
+        <CardTitle>{t('changePassword')}</CardTitle>
+        <CardDescription>{t('changePasswordDesc')}</CardDescription>
       </CardHeader>
       <CardContent>
         <div className="grid max-w-lg gap-3">
           <div className="space-y-1.5">
-            <Label htmlFor="cur">当前密码</Label>
+            <Label htmlFor="cur">{t('currentPassword')}</Label>
             <Input id="cur" type="password" value={current} onChange={(e) => setCurrent(e.target.value)} />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="new">新密码（至少 8 位）</Label>
+            <Label htmlFor="new">{t('newPassword')}</Label>
             <Input id="new" type="password" value={next} onChange={(e) => setNext(e.target.value)} />
-            {tooShort && <p className="text-xs text-red-600">至少 8 位</p>}
+            {tooShort && <p className="text-xs text-red-600">{t('tooShort')}</p>}
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="cfm">确认新密码</Label>
+            <Label htmlFor="cfm">{t('confirmPassword')}</Label>
             <Input id="cfm" type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
-            {mismatch && <p className="text-xs text-red-600">两次输入不一致</p>}
+            {mismatch && <p className="text-xs text-red-600">{t('mismatch')}</p>}
           </div>
           <Button onClick={() => save.mutate()} disabled={!canSubmit || save.isPending}>
-            修改密码
+            {t('submitPassword')}
           </Button>
         </div>
       </CardContent>

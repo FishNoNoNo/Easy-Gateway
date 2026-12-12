@@ -125,3 +125,53 @@
     scrollbar-width: thin;
   }
 }
+
+/* Landing-page motion. The marquee (Magic UI) renders the child list several
+   times and slides one copy's width (plus the gap) before looping, so the seam
+   is invisible. Duration is set inline per row. */
+@keyframes marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(calc(-100% - var(--gap)));
+  }
+}
+
+@keyframes marquee-vertical {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(calc(-100% - var(--gap)));
+  }
+}
+
+@theme inline {
+  --animate-marquee: marquee var(--duration, 40s) infinite linear;
+  --animate-marquee-vertical: marquee-vertical var(--duration, 40s) infinite linear;
+}
+
+/* A soft, slowly drifting aurora behind the hero. Transform-only so it stays on
+   the compositor; disabled when the viewer asks for less motion. */
+@keyframes aurora-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(2%, -3%, 0) scale(1.08);
+  }
+}
+
+.aurora-blob {
+  animation: aurora-drift 18s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-marquee,
+  .animate-marquee-vertical,
+  .aurora-blob {
+    animation: none !important;
+  }
+}

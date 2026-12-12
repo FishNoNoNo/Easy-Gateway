@@ -1,0 +1,20 @@
+{
+  "title": "设置",
+  "description": "全局配置与汇率",
+  "tabBilling": "计费",
+  "tabRaw": "高级（JSON）",
+  "fxSaved": "汇率已保存",
+  "saved": "已保存",
+  "saveFailed": "保存失败",
+  "mustBeJson": "必须是 JSON 对象",
+  "rawTitle": "全局设置",
+  "rawDesc": "结构化表单尚未覆盖的键值放在这里；保存前请确认 JSON 合法",
+  "columns": {
+    "fx": "汇率",
+    "fxDesc": "内部账目只存 USD 微单位；汇率仅用于展示与价格折算",
+    "base": "基准",
+    "quote": "报价",
+    "rate": "1 {{base}} = ? {{quote}}",
+    "current": "当前：1 {{base}} = {{rate}} {{quote}} · 更新于 {{time}}"
+  }
+}

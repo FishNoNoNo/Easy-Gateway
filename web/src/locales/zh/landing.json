@@ -1,0 +1,75 @@
+{
+  "brandSubtitle": "AI 应用基座",
+  "hero": {
+    "title": "统一 API 网关",
+    "titleAccent": "服务于海量 AI 模型",
+    "subtitle": "通过统一、标准的接口协议接入海量模型。承载 AI 应用，高效管理模型资产，连接未来。",
+    "getStarted": "前往仪表盘",
+    "docs": "文档",
+    "badgeApi": "OpenAI 兼容",
+    "clientsLabel": "常用应用支持",
+    "clientsHint": "支持一键配置并兼容主流多协议客户端"
+  },
+  "stats": {
+    "providers": "上游供应商",
+    "models": "可调用模型",
+    "kinds": "模态类型",
+    "uptime": "服务可用性"
+  },
+  "features": {
+    "title": "为开发者打造",
+    "titleAccent": "为规模而设计",
+    "singleBinary": {
+      "title": "单二进制",
+      "desc": "Go + 纯 Go JS 引擎，CGO_ENABLED=0 交叉编译，一个二进制或一个容器即可运行。"
+    },
+    "secure": {
+      "title": "安全可靠",
+      "desc": "企业级安全：HttpOnly 会话、CSRF 防护、IP 白名单、密钥加密与哈希存储。"
+    },
+    "fileAsPlugin": {
+      "title": "文件即插件",
+      "desc": "向 providers/ 放入一个 .js 即新增供应商，文件变更自动热加载，无需重启。"
+    },
+    "allModality": {
+      "title": "全模态",
+      "desc": "chat、embedding、image、speech、video 等，统一一套路由、计费与调用记录。"
+    },
+    "routing": {
+      "title": "路由与 Key 池",
+      "desc": "别名、权重、优先级、多端点故障转移、Key 冷却与跨实例租约。"
+    },
+    "observability": {
+      "title": "计费与可观测",
+      "desc": "价格快照、微美元整数计价、CNY 汇率、Prometheus 指标与调用记录。"
+    }
+  },
+  "endpoints": {
+    "title": "一处接入，全模态可用",
+    "desc": "对外只暴露标准接口，上游差异在网关内部消化。",
+    "copyBaseUrl": "复制接口地址",
+    "copyBaseUrlHint": "Base URL 会随当前访问地址自动生成",
+    "copied": "接口地址已复制"
+  },
+  "start": {
+    "title": "三步开始",
+    "step1": {
+      "title": "签发密钥",
+      "desc": "在后台为账户创建 API 密钥，明文只显示一次。"
+    },
+    "step2": {
+      "title": "指向网关",
+      "desc": "把客户端的 Base URL 改成上面的地址，填入密钥。"
+    },
+    "step3": {
+      "title": "发起调用",
+      "desc": "沿用 OpenAI 兼容 SDK，无需改动请求结构。"
+    }
+  },
+  "footer": {
+    "docs": "文档",
+    "github": "源码",
+    "signIn": "管理后台",
+    "builtWith": "Go + React 构建"
+  }
+}

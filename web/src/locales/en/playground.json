@@ -1,0 +1,101 @@
+{
+  "title": "Playground",
+  "description": "Call every modality endpoint directly; results are not counted as production traffic",
+  "noModelsOfKind": "No models of this kind",
+  "empty": "No available \"{{kind}}\" model.",
+  "emptyHint": "Load an adapter with a model of this modality on the Providers page first.",
+  "selectModel": "Select a model",
+  "preview": {
+    "title": "JSON preview",
+    "desc": "The request body and raw response of this call",
+    "waiting": "(waiting for response)",
+    "error": "Error",
+    "requesting": "Sending",
+    "empty": "Send a request and the request/response JSON shows here",
+    "response": "Response"
+  },
+  "fields": {
+    "title": "Extra fields",
+    "add": "Add field",
+    "hintDefault": "The form holds only required fields. Add other parameters to the request body with \"Add field\", e.g. temperature, size, negative_prompt.",
+    "hintChat": "Add other parameters to the request body with \"Add field\", e.g. temperature, max_tokens, top_p.",
+    "hintImage": "Add other parameters to the request body with \"Add field\", e.g. size, n, negative_prompt, quality.",
+    "hintSpeech": "Add other parameters to the request body with \"Add field\", e.g. voice, format, speed.",
+    "hintEmbedding": "Add other parameters to the request body with \"Add field\", e.g. dimensions, encoding_format.",
+    "hintVideo": "Add other parameters to the request body with \"Add field\", e.g. duration, size, negative_prompt.",
+    "hintModeration": "Add other parameters to the request body with \"Add field\".",
+    "keyPlaceholder": "Field name",
+    "numberPlaceholder": "Number",
+    "valuePlaceholder": "Value",
+    "jsonPlaceholder": "e.g. {\"a\":1} or [1,2]",
+    "removeAria": "Remove field {{key}}",
+    "type": {
+      "string": "String",
+      "number": "Number",
+      "boolean": "Boolean",
+      "json": "JSON"
+    },
+    "errReserved": "\"{{key}}\" is supplied by a required form field; do not add it again",
+    "errNumber": "\"{{key}}\" needs a number",
+    "errJSON": "\"{{key}}\" is not valid JSON",
+    "fieldRequired": "Required"
+  },
+  "chat": {
+    "title": "Chat",
+    "desc": "Required: message content",
+    "stream": "Stream",
+    "placeholder": "Send a message to start",
+    "inputPlaceholder": "Type a message, Enter to send / Shift+Enter for a newline",
+    "emptyResponse": "(empty response)",
+    "noteStream": "SSE stream, merged into the full text"
+  },
+  "image": {
+    "title": "Image generation",
+    "desc": "Required: prompt. Async models return a task; the result lands in result",
+    "prompt": "Prompt",
+    "promptPlaceholder": "Describe the image you want",
+    "generate": "Generate",
+    "generating": "Generating…",
+    "resultAlt": "Result {{n}}",
+    "missingID": "Task response is missing an id",
+    "pollNote": "Poll task status with GET",
+    "createNote": "Create task"
+  },
+  "speech": {
+    "title": "Speech synthesis",
+    "desc": "Required: text. Returns binary audio",
+    "text": "Text",
+    "textPlaceholder": "Enter the text to synthesize",
+    "synth": "Synthesize",
+    "synthing": "Synthesizing…",
+    "failed": "Speech synthesis failed ({{status}})",
+    "note": "Binary audio; the response header summary follows"
+  },
+  "embedding": {
+    "title": "Embedding",
+    "desc": "Required: input text. Shows the first 64 dimensions shaded by magnitude",
+    "input": "Input text",
+    "inputPlaceholder": "Enter the text to embed",
+    "run": "Compute",
+    "running": "Computing…",
+    "noVector": "The response contains no vector",
+    "dims": "Dimension {{n}}"
+  },
+  "video": {
+    "title": "Video generation",
+    "desc": "Required: prompt. Creates an async task the gateway polls in the background",
+    "prompt": "Prompt",
+    "promptPlaceholder": "Describe the video you want",
+    "create": "Create task",
+    "creating": "Generating…"
+  },
+  "moderation": {
+    "title": "Moderation",
+    "desc": "Required: text to check. Returns a score per category",
+    "text": "Text to check",
+    "textPlaceholder": "Enter the text to check",
+    "check": "Check",
+    "checking": "Checking…"
+  },
+  "streamFailed": "Stream request failed ({{status}})"
+}

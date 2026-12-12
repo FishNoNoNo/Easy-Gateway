@@ -1,0 +1,39 @@
+{
+  "back": "Back to users",
+  "notFound": "User not found or access denied",
+  "quota": "Quota",
+  "unlimited": "Unlimited",
+  "used": "{{amount}} used",
+  "todayRequests": "Today's requests",
+  "todayCost": "Today's cost {{amount}}",
+  "apiKeys": "API keys",
+  "validKeys": "Active keys",
+  "lastSeen": "Last active",
+  "noKeys": "This user has no keys yet",
+  "noRequests": "This user has no requests yet",
+  "keysTitle": "This user's API keys",
+  "requestsTitle": "Recent requests",
+  "saved": "Saved",
+  "saveFailed": "Save failed",
+  "editTitle": "Edit user · {{email}}",
+  "columns": {
+    "name": "Name",
+    "unnamed": "(unnamed)",
+    "prefix": "Key prefix",
+    "status": "Status",
+    "used": "Used",
+    "created": "Created",
+    "time": "Time",
+    "model": "Model",
+    "latency": "Latency",
+    "tokens": "in / out",
+    "cost": "Cost"
+  },
+  "form": {
+    "role": "Role",
+    "status": "Status",
+    "quota": "Quota (USD, 0 = unlimited)",
+    "rpm": "RPM (0 = unlimited)",
+    "resetPassword": "Reset password (leave blank to keep)"
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "back": "返回用户列表",
+  "notFound": "用户不存在或无权访问",
+  "quota": "额度",
+  "unlimited": "不限",
+  "used": "已用 {{amount}}",
+  "todayRequests": "今日请求",
+  "todayCost": "今日成本 {{amount}}",
+  "apiKeys": "API 密钥",
+  "validKeys": "有效密钥数",
+  "lastSeen": "最后活跃",
+  "noKeys": "该用户还没有密钥",
+  "noRequests": "该用户还没有调用记录",
+  "keysTitle": "该用户的 API 密钥",
+  "requestsTitle": "最近调用",
+  "saved": "已保存",
+  "saveFailed": "保存失败",
+  "editTitle": "编辑用户 · {{email}}",
+  "columns": {
+    "name": "名称",
+    "unnamed": "(未命名)",
+    "prefix": "密钥前缀",
+    "status": "状态",
+    "used": "已用",
+    "created": "创建时间",
+    "time": "时间",
+    "model": "模型",
+    "latency": "耗时",
+    "tokens": "in / out",
+    "cost": "成本"
+  },
+  "form": {
+    "role": "角色",
+    "status": "状态",
+    "quota": "额度（USD，0 = 不限）",
+    "rpm": "RPM（0 = 不限）",
+    "resetPassword": "重置密码（留空则不修改）"
+  }
+}

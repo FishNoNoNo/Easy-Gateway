@@ -1,0 +1,19 @@
+{
+  "title": "Models",
+  "description": "Every model added by a provider. The public name defaults to the model ID; with an alias set, only the alias is exposed. Add models from the provider drawer's plugin catalogue.",
+  "searchPlaceholder": "Search models or providers",
+  "refresh": "Refresh",
+  "summary": "{{models}} models / {{names}} public names",
+  "empty": "No models yet. Load a provider adapter and they appear automatically.",
+  "updatedFailed": "Update failed",
+  "columns": {
+    "name": "Public name",
+    "originalName": "Original {{id}}",
+    "provider": "Provider",
+    "kind": "Kind",
+    "targets": "Targets",
+    "providersWith": "{{count}} providers",
+    "routing": "Weight / priority",
+    "enabled": "Enabled"
+  }
+}

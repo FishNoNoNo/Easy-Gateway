@@ -1,10 +1,13 @@
 import * as React from 'react'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
+import { ThemeToggle } from '@/components/theme-toggle'
+import { LanguageSwitch } from '@/components/language-switch'
 import { useAuth } from '@/hooks/auth'
 import { ApiError } from '@/lib/api'
 
@@ -30,6 +33,7 @@ function loadRemembered(): Remembered | null {
 
 export function LoginPage() {
   const { login } = useAuth()
+  const { t } = useTranslation(['login', 'common'])
   const remembered = React.useMemo(() => loadRemembered(), [])
   const [email, setEmail] = React.useState(remembered?.email ?? '')
   const [password, setPassword] = React.useState(remembered?.password ?? '')
@@ -47,42 +51,46 @@ export function LoginPage() {
         localStorage.removeItem(REMEMBER_KEY)
       }
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '登录失败')
+      toast.error(err instanceof ApiError ? err.message : t('failed'))
     } finally {
       setLoading(false)
     }
   }
 
   return (
-    <div className="grid min-h-screen place-items-center bg-background p-6">
+    <div className="relative grid min-h-screen place-items-center bg-background p-6">
+      <div className="absolute right-4 top-4 flex items-center gap-2">
+        <LanguageSwitch />
+        <ThemeToggle />
+      </div>
       <Card className="w-full max-w-sm">
         <CardHeader>
           <img src="/favicon.svg" alt="" className="mb-2 h-9 w-9" />
-          <CardTitle className="text-base">easy gateway</CardTitle>
-          <CardDescription>登录管理后台</CardDescription>
+          <CardTitle className="text-base">{t('common:app.name')}</CardTitle>
+          <CardDescription>{t('subtitle')}</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={submit} className="space-y-4">
             <div className="space-y-1.5">
-              <Label htmlFor="email">邮箱</Label>
+              <Label htmlFor="email">{t('email')}</Label>
               <Input
                 id="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 autoComplete="username"
-                placeholder="请输入邮箱"
+                placeholder={t('emailPlaceholder')}
                 autoFocus
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="password">密码</Label>
+              <Label htmlFor="password">{t('password')}</Label>
               <Input
                 id="password"
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="current-password"
-                placeholder="请输入密码"
+                placeholder={t('passwordPlaceholder')}
               />
             </div>
             <div className="flex items-center gap-2">
@@ -92,17 +100,14 @@ export function LoginPage() {
                 onCheckedChange={(v) => setRemember(v === true)}
               />
               <Label htmlFor="remember" className="cursor-pointer text-sm font-normal text-muted-foreground">
-                记住账号密码
+                {t('remember')}
               </Label>
             </div>
             <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? '登录中…' : '登录'}
+              {loading ? t('submitting') : t('submit')}
             </Button>
           </form>
-          <p className="mt-4 text-xs text-muted-foreground">
-            首次启动的管理员密码打印在服务端 stderr；忘记可用 <code>egw --reset-admin</code> 重置。
-            勾选「记住账号密码」后，凭据仅保存在本机浏览器。
-          </p>
+          <p className="mt-4 text-xs text-muted-foreground">{t('footnote')}</p>
         </CardContent>
       </Card>
     </div>

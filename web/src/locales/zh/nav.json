@@ -1,0 +1,17 @@
+{
+  "overview": "概览",
+  "playground": "游乐场",
+  "requests": "调用记录",
+  "mine": "我的",
+  "profile": "个人资料",
+  "keys": "API 密钥",
+  "admin": "管理",
+  "providers": "供应商",
+  "models": "模型",
+  "users": "用户",
+  "system": "系统",
+  "audit": "审计日志",
+  "settings": "设置",
+  "userDetail": "用户详情",
+  "menu": "打开菜单"
+}

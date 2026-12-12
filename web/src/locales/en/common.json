@@ -1,0 +1,95 @@
+{
+  "app": {
+    "name": "easy gateway",
+    "tagline": "One binary · pluggable provider adapters · all-modality AI gateway"
+  },
+  "action": {
+    "save": "Save",
+    "cancel": "Cancel",
+    "create": "Create",
+    "edit": "Edit",
+    "delete": "Delete",
+    "close": "Close",
+    "refresh": "Refresh",
+    "search": "Search",
+    "clear": "Clear",
+    "back": "Back",
+    "confirm": "Confirm",
+    "copy": "Copy",
+    "revoke": "Revoke",
+    "enable": "Enable",
+    "disable": "Disable",
+    "signIn": "Sign in",
+    "signOut": "Sign out",
+    "signInNow": "Sign in",
+    "viewAll": "View all",
+    "export": "Export"
+  },
+  "status": {
+    "active": "Active",
+    "enabled": "Enabled",
+    "success": "Success",
+    "closed": "Healthy",
+    "queued": "Queued",
+    "in_progress": "In progress",
+    "pending": "Pending",
+    "cooling": "Cooling down",
+    "half-open": "Half-open",
+    "open": "Tripped",
+    "error": "Failed",
+    "failed": "Failed",
+    "disabled": "Disabled",
+    "canceled": "Canceled",
+    "expired": "Expired",
+    "completed": "Completed"
+  },
+  "role": {
+    "admin": "Administrator",
+    "user": "User"
+  },
+  "state": {
+    "loading": "Loading…",
+    "error": "Failed to load",
+    "empty": "Nothing here yet",
+    "retry": "Retry"
+  },
+  "copy": {
+    "done": "Copied",
+    "failed": "Copy failed",
+    "copy": "Copy"
+  },
+  "theme": {
+    "light": "Light",
+    "dark": "Dark",
+    "system": "System"
+  },
+  "language": {
+    "label": "Language",
+    "zh": "简体中文",
+    "en": "English"
+  },
+  "pagination": {
+    "total": "{{total}} total",
+    "range": "Showing {{from}}–{{to}}",
+    "perPage": "Rows",
+    "of": "{{page}} / {{pages}}"
+  },
+  "units": {
+    "unlimited": "Unlimited",
+    "none": "—",
+    "yes": "Yes",
+    "no": "No"
+  },
+  "kind": {
+    "chat": "Chat",
+    "embedding": "Embedding",
+    "image": "Image",
+    "speech": "Speech",
+    "transcription": "Transcription",
+    "translation": "Translation",
+    "video": "Video",
+    "rerank": "Rerank",
+    "moderation": "Moderation",
+    "raw": "Raw"
+  }
+}

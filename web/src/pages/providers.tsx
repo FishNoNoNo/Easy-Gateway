@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Plus, RefreshCw, RotateCcw, Settings2, Terminal, Trash2, Puzzle } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
@@ -25,6 +26,7 @@ import type { ModelView, Plugin, PluginModel, Provider, ProviderKey } from '@/ty
 
 export function ProvidersPage() {
   const qc = useQueryClient()
+  const { t } = useTranslation(['providers', 'common'])
   const [openID, setOpenID] = React.useState<string | null>(null)
   const [errorFor, setErrorFor] = React.useState<Provider | null>(null)
 
@@ -35,7 +37,7 @@ export function ProvidersPage() {
   const reload = useMutation({
     mutationFn: (id: string) => api.reloadProvider(id),
     onSuccess: () => {
-      toast.success('已重新加载')
+      toast.success(t('reload'))
       qc.invalidateQueries({ queryKey: ['providers'] })
       qc.invalidateQueries({ queryKey: ['models'] })
       qc.invalidateQueries({ queryKey: ['provider-models'] })
@@ -44,7 +46,7 @@ export function ProvidersPage() {
       qc.invalidateQueries({ queryKey: ['plugin-models'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '重载失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('reloadFailed')),
   })
 
   // In-row enable/disable: only the Enabled flag moves, routing is rebuilt
@@ -62,7 +64,7 @@ export function ProvidersPage() {
     },
     onError: (e, _vars, ctx) => {
       if (ctx?.prev) qc.setQueryData(['providers'], ctx.prev)
-      toast.error(e instanceof ApiError ? e.message : '更新失败')
+      toast.error(e instanceof ApiError ? e.message : t('updatedFailed'))
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ['providers'] })
@@ -75,7 +77,7 @@ export function ProvidersPage() {
   const columns: Column<Provider>[] = [
     {
       key: 'name',
-      header: '供应商',
+      header: t('columns.provider'),
       cell: (p) => (
         <div>
           <div className="font-medium">{p.display_name || p.id}</div>
@@ -85,13 +87,13 @@ export function ProvidersPage() {
     },
     {
       key: 'plugin',
-      header: '插件',
+      header: t('columns.plugin'),
       cell: (p) => <span className="font-mono text-xs">{p.plugin_id}</span>,
     },
-    { key: 'models', header: '模型', align: 'right', cell: (p) => formatNumber(p.models) },
+    { key: 'models', header: t('columns.models'), align: 'right', cell: (p) => formatNumber(p.models) },
     {
       key: 'weight',
-      header: '权重 / 优先级',
+      header: t('columns.routing'),
       align: 'right',
       cell: (p) => (
         <span className="font-mono text-xs">
@@ -101,16 +103,16 @@ export function ProvidersPage() {
     },
     {
       key: 'status',
-      header: '启用',
+      header: t('columns.enabled'),
       cell: (p) =>
         p.load_error ? (
-          <Badge variant="danger">加载失败</Badge>
+          <Badge variant="danger">{t('columns.loadFailed')}</Badge>
         ) : (
           <StatusSwitch
-            subject="供应商"
+            subject={t('columns.provider')}
             checked={p.enabled}
             disabled={!p.in_memory}
-            disabledReason="适配器未加载，请先重新加载插件"
+            disabledReason={t('notLoadedReason')}
             pending={toggleEnabled.isPending && toggleEnabled.variables?.p.id === p.id}
             onChange={(enabled) => toggleEnabled.mutate({ p, enabled })}
           />
@@ -122,18 +124,18 @@ export function ProvidersPage() {
       align: 'right',
       cell: (p) => (
         <div className="flex justify-end gap-1">
-          <IconButton variant="ghost" size="icon-sm" label="配置" onClick={() => setOpenID(p.id)}>
+          <IconButton variant="ghost" size="icon-sm" label={t('actions.config')} onClick={() => setOpenID(p.id)}>
             <Settings2 className="h-3.5 w-3.5" />
           </IconButton>
           {p.load_error && (
-            <IconButton variant="ghost" size="icon-sm" label="查看加载错误" onClick={() => setErrorFor(p)}>
+            <IconButton variant="ghost" size="icon-sm" label={t('actions.viewError')} onClick={() => setErrorFor(p)}>
               <Terminal className="h-3.5 w-3.5" />
             </IconButton>
           )}
           <IconButton
             variant="ghost"
             size="icon-sm"
-            label="重新加载适配器"
+            label={t('actions.reloadAdapter')}
             onClick={() => reload.mutate(p.id)}
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -148,17 +150,17 @@ export function ProvidersPage() {
   return (
     <div>
       <PageHeader
-        title="供应商"
-        description="适配器加载后自动出现。在这里配置 Base URL、权重与连接密钥。"
+        title={t('title')}
+        description={t('description')}
         actions={
           <>
             <Button size="sm" onClick={() => setCreating(true)}>
               <Plus className="mr-1 h-3.5 w-3.5" />
-              添加供应商
+              {t('add')}
             </Button>
             <Button variant="outline" size="sm" onClick={() => providers.refetch()} disabled={providers.isFetching}>
               <RefreshCw className="mr-1 h-3.5 w-3.5" />
-              刷新
+              {t('common:action.refresh')}
             </Button>
           </>
         }
@@ -168,7 +170,7 @@ export function ProvidersPage() {
         columns={columns}
         rows={providers.data ?? []}
         loading={providers.isLoading}
-        empty="还没有供应商。点「添加供应商」从已加载的插件创建。"
+        empty={t('empty')}
         rowKey={(p) => p.id}
         onRowClick={(p) => setOpenID(p.id)}
       />
@@ -197,7 +199,7 @@ export function ProvidersPage() {
       <AppDialog
         open={errorFor !== null}
         onClose={() => setErrorFor(null)}
-        title={`加载错误 · ${errorFor?.id ?? ''}`}
+        title={t('loadErrorTitle', { id: errorFor?.id ?? '' })}
         width={720}
       >
         <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-xs">
@@ -210,6 +212,7 @@ export function ProvidersPage() {
 
 function ProviderDrawer({ provider }: { provider: Provider }) {
   const qc = useQueryClient()
+  const { t } = useTranslation(['providers', 'common'])
   // This provider's added models, fetched by the resource alone instead of
   // pulling every model and filtering in the browser.
   const modelsQuery = useQuery({
@@ -257,26 +260,26 @@ function ProviderDrawer({ provider }: { provider: Provider }) {
   const deleteProvider = useMutation({
     mutationFn: (id: string) => api.deleteProvider(id),
     onSuccess: () => {
-      toast.success('已删除')
+      toast.success(t('drawer.deleted'))
       qc.invalidateQueries({ queryKey: ['providers'] })
       qc.invalidateQueries({ queryKey: ['models'] })
       qc.invalidateQueries({ queryKey: ['provider-models'] })
       qc.invalidateQueries({ queryKey: ['plugins'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '删除失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('drawer.deleteFailed')),
   })
 
   const saveSettings = useMutation({
     mutationFn: () => api.patchProvider(provider.id, { weight, priority, base_url: baseURL.trim(), enabled }),
     onSuccess: () => {
-      toast.success('已保存')
+      toast.success(t('drawer.saved'))
       qc.invalidateQueries({ queryKey: ['providers'] })
       qc.invalidateQueries({ queryKey: ['models'] })
       qc.invalidateQueries({ queryKey: ['provider-models'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '保存失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('drawer.saveFailed')),
   })
 
   return (
@@ -284,17 +287,19 @@ function ProviderDrawer({ provider }: { provider: Provider }) {
       <SheetHeader>
         <SheetTitle>{provider.display_name || provider.id}</SheetTitle>
         <SheetDescription>
-          插件 {provider.plugin_id}
-          {provider.plugin_file ? ` · ${provider.plugin_file}` : ''}
+          {t('drawer.pluginLine', {
+            plugin: provider.plugin_id,
+            file: provider.plugin_file ? ` · ${provider.plugin_file}` : '',
+          })}
         </SheetDescription>
       </SheetHeader>
 
       <section className="mt-6">
-        <h4 className="mb-3 text-sm font-medium">基础配置</h4>
+        <h4 className="mb-3 text-sm font-medium">{t('drawer.basic')}</h4>
         <div className="space-y-3">
           <div className="space-y-1.5">
             <Label htmlFor="baseurl">
-              Base URL 覆盖
+              {t('drawer.baseURLOverride')}
               {baseURLRequired && <span className="ml-1 text-red-600">*</span>}
             </Label>
             <Input
@@ -303,8 +308,8 @@ function ProviderDrawer({ provider }: { provider: Provider }) {
               onChange={(e) => setBaseURL(e.target.value)}
               placeholder={
                 baseURLRequired
-                  ? '适配器未声明 baseUrl，必须填写'
-                  : '留空则使用适配器声明的默认地址'
+                  ? t('drawer.baseURLRequiredPlaceholder')
+                  : t('drawer.baseURLOptionalPlaceholder')
               }
               aria-invalid={baseURLMissing}
               className={baseURLMissing ? 'border-red-500 focus-visible:ring-red-500' : undefined}
@@ -312,14 +317,14 @@ function ProviderDrawer({ provider }: { provider: Provider }) {
             <p className={baseURLMissing ? 'text-xs text-red-600 dark:text-red-400' : 'text-xs text-muted-foreground'}>
               {baseURLRequired
                 ? baseURLMissing
-                  ? '该适配器没有 default baseUrl，填写后才能正常调用上游。'
-                  : '该适配器的 baseUrl 由这里提供，清空会导致上游地址为空。'
-                : '填写后覆盖适配器里的 baseUrl，用于指向代理或镜像。'}
+                  ? t('drawer.baseURLRequiredMissing')
+                  : t('drawer.baseURLRequiredProvided')
+                : t('drawer.baseURLOptionalHint')}
             </p>
           </div>
           <div className="grid grid-cols-3 gap-3">
             <div className="space-y-1.5">
-              <Label htmlFor="weight">权重</Label>
+              <Label htmlFor="weight">{t('drawer.weight')}</Label>
               <Input
                 id="weight"
                 type="number"
@@ -328,7 +333,7 @@ function ProviderDrawer({ provider }: { provider: Provider }) {
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="priority">优先级</Label>
+              <Label htmlFor="priority">{t('drawer.priority')}</Label>
               <Input
                 id="priority"
                 type="number"
@@ -337,34 +342,34 @@ function ProviderDrawer({ provider }: { provider: Provider }) {
               />
             </div>
             <div className="space-y-1.5">
-              <Label>启用</Label>
+              <Label>{t('drawer.enabled')}</Label>
               <div className="flex h-9 items-center">
                 <Switch checked={enabled} onCheckedChange={setEnabled} />
               </div>
             </div>
           </div>
-          <p className="text-xs text-muted-foreground">
-            多个供应商声明同一个模型名时，按优先级分组、组内按权重分流。
-          </p>
+          <p className="text-xs text-muted-foreground">{t('drawer.routingHint')}</p>
           <Button
             onClick={() => saveSettings.mutate()}
             disabled={saveSettings.isPending || baseURLMissing}
           >
-            保存配置
+            {t('drawer.saveSettings')}
           </Button>
         </div>
       </section>
 
       <section className="mt-8">
         <div className="mb-3 flex items-center justify-between">
-          <h4 className="text-sm font-medium">连接密钥</h4>
-          <span className="text-xs text-muted-foreground">{keys.data?.length ?? 0} 个</span>
+          <h4 className="text-sm font-medium">{t('drawer.keys')}</h4>
+          <span className="text-xs text-muted-foreground">
+            {t('drawer.keysCount', { count: keys.data?.length ?? 0 })}
+          </span>
         </div>
         <KeyList providerID={provider.id} keys={keys.data ?? []} loading={keys.isLoading} />
       </section>
 
       <section className="mt-8">
-        <h4 className="mb-3 text-sm font-medium">模型</h4>
+        <h4 className="mb-3 text-sm font-medium">{t('drawer.models')}</h4>
         <ModelList
           provider={provider}
           models={models}
@@ -380,13 +385,13 @@ function ProviderDrawer({ provider }: { provider: Provider }) {
           size="sm"
           className="text-red-600 hover:text-red-600"
           onClick={() => {
-            if (confirm(`删除供应商「${provider.id}」？其密钥与模型配置会一并移除，插件文件不受影响。`)) {
+            if (confirm(t('drawer.deleteConfirm', { id: provider.id }))) {
               deleteProvider.mutate(provider.id)
             }
           }}
         >
           <Trash2 className="mr-1 h-3.5 w-3.5" />
-          删除供应商
+          {t('drawer.deleteProvider')}
         </Button>
       </section>
     </>
@@ -401,6 +406,7 @@ function KeyList({
   loading: boolean
 }) {
   const qc = useQueryClient()
+  const { t } = useTranslation(['providers', 'common'])
   const [adding, setAdding] = React.useState(false)
   const [label, setLabel] = React.useState('')
   const [secret, setSecret] = React.useState('')
@@ -415,18 +421,18 @@ function KeyList({
       setAdding(false)
       setLabel('')
       setSecret('')
-      toast.success('密钥已添加')
+      toast.success(t('keys.added'))
       refresh()
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '添加失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('keys.addFailed')),
   })
   const reset = useMutation({
     mutationFn: (id: string) => api.resetProviderKey(id),
     onSuccess: () => {
-      toast.success('已解除冷却')
+      toast.success(t('keys.cleared'))
       refresh()
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '解除失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('keys.clearFailed')),
   })
   const del = useMutation({
     mutationFn: (id: string) => api.deleteProviderKey(id),
@@ -444,7 +450,7 @@ function KeyList({
     <div className="space-y-2">
       {keys.length === 0 && (
         <p className="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
-          还没有密钥。添加后该供应商才可调用。
+          {t('keys.empty')}
         </p>
       )}
       {keys.map((k) => {
@@ -454,13 +460,13 @@ function KeyList({
         <div key={k.id} className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm">
           <div className="min-w-0">
             <div className="flex items-center gap-2 font-medium">
-              {k.label || '(未命名)'}
+              {k.label || t('keys.unnamed')}
               <StatusBadge status={cooling ? 'cooling' : k.status} />
             </div>
             <div className="text-xs text-muted-foreground">
-              权重 {k.weight}
+              {t('keys.weight', { weight: k.weight })}
               {cooling && k.cooldown_until
-                ? ` · 冷却至 ${new Date(k.cooldown_until).toLocaleTimeString()}`
+                ? ` · ${t('keys.coolingUntil', { time: new Date(k.cooldown_until).toLocaleTimeString() })}`
                 : ''}
             </div>
             {k.last_error && (
@@ -476,14 +482,14 @@ function KeyList({
                 onClick={() => reset.mutate(k.id)}
               >
                 <RotateCcw className="mr-1 h-3.5 w-3.5" />
-                {cooling ? '解除冷却' : '恢复'}
+                {cooling ? t('keys.clearCooldown') : t('keys.recover')}
               </Button>
             )}
             <Button
               variant="ghost"
               size="sm"
               onClick={() => {
-                if (confirm(`删除密钥「${k.label || k.id}」？`)) del.mutate(k.id)
+                if (confirm(t('keys.deleteConfirm', { name: k.label || k.id }))) del.mutate(k.id)
               }}
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -496,31 +502,31 @@ function KeyList({
       {adding ? (
         <div className="space-y-2 rounded-md border p-3">
           <div className="grid grid-cols-2 gap-2">
-            <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="标签" />
+            <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder={t('keys.labelPlaceholder')} />
             <Input
               type="number"
               value={weight}
               onChange={(e) => setWeight(Number(e.target.value))}
-              placeholder="权重"
+              placeholder={t('keys.weightPlaceholder')}
             />
           </div>
           <Input
             type="password"
             value={secret}
             onChange={(e) => setSecret(e.target.value)}
-            placeholder="Secret（加密存储，永不回显）"
+            placeholder={t('keys.secretPlaceholder')}
           />
           <div className="flex justify-end gap-2">
-            <Button variant="outline" size="sm" onClick={() => setAdding(false)}>取消</Button>
+            <Button variant="outline" size="sm" onClick={() => setAdding(false)}>{t('common:action.cancel')}</Button>
             <Button size="sm" onClick={() => create.mutate()} disabled={!secret || create.isPending}>
-              保存
+              {t('common:action.save')}
             </Button>
           </div>
         </div>
       ) : (
         <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
           <Plus className="mr-1 h-3.5 w-3.5" />
-          添加密钥
+          {t('keys.add')}
         </Button>
       )}
     </div>
@@ -541,6 +547,7 @@ function ModelList({
   catalogueError: unknown
 }) {
   const qc = useQueryClient()
+  const { t } = useTranslation(['providers', 'common'])
   // Alias drafts, keyed by row. Nothing is written until the user presses
   // save, so a half-typed alias never reaches the server.
   const [drafts, setDrafts] = React.useState<Record<string, string>>({})
@@ -575,25 +582,27 @@ function ModelList({
       qc.invalidateQueries({ queryKey: ['provider-models'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '更新失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('models.removeFailed')),
   })
 
   const remove = useMutation({
     mutationFn: (modelID: string) => api.removeProviderModel(provider.id, modelID),
     onSuccess: () => {
-      toast.success('模型已移除')
+      toast.success(t('models.removed'))
       qc.invalidateQueries({ queryKey: ['models'] })
       qc.invalidateQueries({ queryKey: ['provider-models'] })
       qc.invalidateQueries({ queryKey: ['providers'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '移除失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('models.removeFailed')),
   })
 
   const add = useMutation({
     mutationFn: (modelIDs: string[]) => api.addProviderModels(provider.id, modelIDs),
     onSuccess: (res) => {
-      toast.success(res.added > 0 ? `已添加 ${res.added} 个模型` : '模型已存在')
+      toast.success(res.added > 0
+        ? t('models.addedToast', { count: res.added })
+        : t('models.exists'))
       setAdding(false)
       setDraftID('')
       qc.invalidateQueries({ queryKey: ['models'] })
@@ -601,7 +610,7 @@ function ModelList({
       qc.invalidateQueries({ queryKey: ['providers'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '添加失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('models.addFailed')),
   })
   const startAdding = () => {
     setAdding(true)
@@ -616,7 +625,7 @@ function ModelList({
     mutationFn: (rows: { m: ModelView; alias: string }[]) =>
       Promise.all(rows.map(({ m, alias }) => api.patchModel(m.provider_id, m.id, { alias }))),
     onSuccess: (_res, rows) => {
-      toast.success('别名已保存')
+      toast.success(t('models.aliasesSaved'))
       // Keep the saved values on screen instead of snapping back to the
       // pre-refetch rows.
       setDrafts((d) => {
@@ -628,7 +637,7 @@ function ModelList({
       qc.invalidateQueries({ queryKey: ['provider-models'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '保存失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('drawer.saveFailed')),
   })
 
   const noCatalogue = !provider.in_memory || catalogueError != null
@@ -637,8 +646,8 @@ function ModelList({
     <div>
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="text-xs text-muted-foreground">
-          {models.length} 个已添加
-          {catalogue && ` · 插件支持 ${catalogue.length} 个`}
+          {t('models.addedCount', { count: models.length })}
+          {catalogue && ` · ${t('models.pluginSupports', { count: catalogue.length })}`}
         </span>
         <Button
           variant="outline"
@@ -647,13 +656,13 @@ function ModelList({
           onClick={startAdding}
         >
           <Plus className="mr-1 h-3.5 w-3.5" />
-          添加模型
+          {t('models.add')}
         </Button>
       </div>
 
       {models.length === 0 && !adding ? (
         <p className="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
-          还没有添加模型。点「添加模型」从插件支持的列表里选。
+          {t('models.empty')}
         </p>
       ) : (
         <div className="overflow-hidden rounded-md border">
@@ -665,10 +674,10 @@ function ModelList({
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="truncate font-mono text-sm">{m.name}</span>
-                      {missing && <Badge variant="danger">插件已移除</Badge>}
+                      {missing && <Badge variant="danger">{t('models.removedFromPlugin')}</Badge>}
                     </div>
                     <div className="truncate text-xs text-muted-foreground">
-                      上游 {m.upstream_id} · {m.kind}
+                      {t('models.upstream', { upstream: m.upstream_id, kind: m.kind })}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
@@ -679,9 +688,9 @@ function ModelList({
                     <IconButton
                       variant="ghost"
                       size="icon-sm"
-                      label="移除模型"
+                      label={t('models.remove')}
                       onClick={() => {
-                        if (confirm(`移除模型「${m.name}」？别名与价格覆盖会一并清除，插件文件不受影响。`)) {
+                        if (confirm(t('models.removeConfirm', { name: m.name }))) {
                           remove.mutate(m.id)
                         }
                       }}
@@ -714,7 +723,7 @@ function ModelList({
 
       {stale.length > 0 && (
         <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
-          有 {stale.length} 个模型插件已不再声明，路由会跳过它们；请移除或重新添加。
+          {t('models.stale', { count: stale.length })}
         </p>
       )}
 
@@ -724,14 +733,12 @@ function ModelList({
           onClick={() => saveAliases.mutate(changed)}
           disabled={changed.length === 0 || saveAliases.isPending}
         >
-          {saveAliases.isPending ? '保存中…' : '保存别名'}
+          {saveAliases.isPending ? t('models.saving') : t('models.saveAliases')}
         </Button>
       )}
 
       {!provider.in_memory && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          适配器当前未加载，无法读取插件支持的模型。请先重新加载插件。
-        </p>
+        <p className="mt-2 text-xs text-muted-foreground">{t('models.notLoaded')}</p>
       )}
     </div>
   )
@@ -750,13 +757,14 @@ function DraftModelRow({
   onCancel: () => void
   onSave: () => void
 }) {
+  const { t } = useTranslation(['providers', 'common'])
   const selected = available.find((m) => m.id === value)
 
   if (available.length === 0) {
     return (
       <div className="flex items-center justify-between gap-3 px-3 py-2">
-        <span className="text-xs text-muted-foreground">插件支持的所有模型都已添加。</span>
-        <Button variant="ghost" size="sm" onClick={onCancel}>关闭</Button>
+        <span className="text-xs text-muted-foreground">{t('models.allAdded')}</span>
+        <Button variant="ghost" size="sm" onClick={onCancel}>{t('common:action.close')}</Button>
       </div>
     )
   }
@@ -767,14 +775,14 @@ function DraftModelRow({
         <div className="min-w-0 flex-1">
           <Select value={value} onValueChange={onChange}>
             <SelectTrigger className="h-8 w-full font-mono text-sm">
-              <SelectValue placeholder="选择插件支持的模型" />
+              <SelectValue placeholder={t('models.selectPlaceholder')} />
             </SelectTrigger>
             <SelectContent>
               {available.map((m) => (
                 <SelectItem key={m.id} value={m.id}>
                   <span className="font-mono">{m.id}</span>
                   <span className="text-xs text-muted-foreground">
-                    {m.upstream_id !== m.id ? `上游 ${m.upstream_id} · ` : ''}{m.kind}
+                    {m.upstream_id !== m.id ? t('models.upstreamPrefix', { id: m.upstream_id }) : ''}{m.kind}
                   </span>
                 </SelectItem>
               ))}
@@ -782,16 +790,16 @@ function DraftModelRow({
           </Select>
           {selected && (
             <div className="mt-1 truncate text-xs text-muted-foreground">
-              上游 {selected.upstream_id} · {selected.kind}
+              {t('models.upstream', { upstream: selected.upstream_id, kind: selected.kind })}
             </div>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <Button variant="ghost" size="sm" onClick={onCancel} disabled={pending}>
-            取消
+            {t('common:action.cancel')}
           </Button>
           <Button size="sm" onClick={onSave} disabled={!value || pending}>
-            {pending ? '添加中…' : '添加'}
+            {pending ? t('models.adding') : t('models.addBtn')}
           </Button>
         </div>
       </div>
@@ -808,13 +816,14 @@ function AliasInput({
   placeholder: string
   onChange: (v: string) => void
 }) {
+  const { t } = useTranslation('providers')
   return (
     <div className="mt-2 flex items-center gap-2">
-      <Label className="w-14 shrink-0 text-xs">别名</Label>
+      <Label className="w-14 shrink-0 text-xs">{t('models.alias')}</Label>
       <Input
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder={`留空则对外用 ${placeholder}`}
+        placeholder={t('models.aliasPlaceholder', { name: placeholder })}
         className="h-8 text-xs"
       />
     </div>
@@ -835,6 +844,7 @@ function CreateProviderDialog({
   onClose: () => void
   onCreated: () => void
 }) {
+  const { t } = useTranslation(['providers', 'common'])
   const usable = plugins.filter((p) => !p.load_error)
   const [pluginID, setPluginID] = React.useState(usable[0]?.id ?? '')
   const [id, setID] = React.useState('')
@@ -860,33 +870,34 @@ function CreateProviderDialog({
         plugin_id: pluginID, base_url: baseURL.trim(), weight, priority,
       }),
     onSuccess: () => {
-      toast.success('供应商已创建，请在抽屉里添加模型')
+      toast.success(t('create.created'))
       onCreated()
-    },    onError: (e) => toast.error(e instanceof ApiError ? e.message : '创建失败'),
+    },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('create.createFailed')),
   })
 
   return (
     <AppDialog
       open
       onClose={onClose}
-      title="添加供应商"
-      description="选择一个插件，并为它创建一个实例。同一插件可以创建多个供应商。"
+      title={t('create.title')}
+      description={t('create.description')}
       width={620}
       footer={
         <>
-          <Button variant="outline" onClick={onClose}>取消</Button>
+          <Button variant="outline" onClick={onClose}>{t('common:action.cancel')}</Button>
           <Button onClick={() => create.mutate()} disabled={!pluginID || !id.trim() || baseURLMissing || create.isPending}>
-            创建
+            {t('common:action.create')}
           </Button>
         </>
       }
     >
       <div className="space-y-3">
         <div className="space-y-1.5">
-          <Label>插件</Label>
+          <Label>{t('create.plugin')}</Label>
           {usable.length === 0 ? (
             <p className="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
-              没有可用插件。把适配器文件放进 providers/ 目录，加载成功后它们会出现在这里。
+              {t('create.noPlugins')}
             </p>
           ) : (
             <Select
@@ -897,7 +908,7 @@ function CreateProviderDialog({
               }}
             >
               <SelectTrigger className="w-full">
-                <SelectValue placeholder="选择插件" />
+                <SelectValue placeholder={t('create.selectPlugin')} />
               </SelectTrigger>
               <SelectContent>
                 {usable.map((p) => (
@@ -905,7 +916,7 @@ function CreateProviderDialog({
                     <Puzzle className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                     <span className="font-mono">{p.id}</span>
                     <span className="text-xs text-muted-foreground">
-                      {p.name} · {p.model_count} 个模型
+                      {t('create.pluginMeta', { name: p.name, count: p.model_count })}
                     </span>
                   </SelectItem>
                 ))}
@@ -915,7 +926,7 @@ function CreateProviderDialog({
           {selected && (
             <p className="text-xs text-muted-foreground">
               {selected.name}
-              {selected.provider_count > 0 && ` · 已被 ${selected.provider_count} 个供应商使用`}
+              {selected.provider_count > 0 && ` · ${t('create.usedBy', { count: selected.provider_count })}`}
             </p>
           )}
         </div>
@@ -924,11 +935,11 @@ function CreateProviderDialog({
           <>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label htmlFor="prov-id">供应商 ID</Label>
+                <Label htmlFor="prov-id">{t('create.providerID')}</Label>
                 <Input id="prov-id" value={id} onChange={(e) => setID(e.target.value)} />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="prov-name">显示名称</Label>
+                <Label htmlFor="prov-name">{t('create.displayName')}</Label>
                 <Input
                   id="prov-name"
                   value={name}
@@ -939,7 +950,7 @@ function CreateProviderDialog({
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="prov-base">
-                Base URL
+                {t('create.baseURL')}
                 {baseURLRequired && <span className="ml-1 text-red-600">*</span>}
               </Label>
               <Input
@@ -948,8 +959,8 @@ function CreateProviderDialog({
                 onChange={(e) => setBaseURL(e.target.value)}
                 placeholder={
                   baseURLRequired
-                    ? '插件未声明 baseUrl，必须填写'
-                    : selected.base_url || '留空则使用插件声明的默认地址'
+                    ? t('create.pluginBaseURLRequired')
+                    : selected.base_url || t('create.pluginBaseURLOptional')
                 }
                 aria-invalid={baseURLMissing}
                 className={baseURLMissing ? 'border-red-500 focus-visible:ring-red-500' : undefined}
@@ -957,14 +968,14 @@ function CreateProviderDialog({
               <p className={baseURLMissing ? 'text-xs text-red-600 dark:text-red-400' : 'text-xs text-muted-foreground'}>
                 {baseURLRequired
                   ? baseURLMissing
-                    ? '该插件没有默认 baseUrl，创建前必须填写上游地址。'
-                    : '该插件的上游地址由这里提供。'
-                  : `插件默认：${selected.base_url || '（未声明）'}`}
+                    ? t('create.pluginBaseURLRequiredMissing')
+                    : t('create.pluginBaseURLRequiredProvided')
+                  : t('create.pluginDefault', { url: selected.base_url || t('create.undeclared') })}
               </p>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label htmlFor="prov-weight">权重</Label>
+                <Label htmlFor="prov-weight">{t('create.weight')}</Label>
                 <Input
                   id="prov-weight"
                   type="number"
@@ -973,7 +984,7 @@ function CreateProviderDialog({
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="prov-prio">优先级</Label>
+                <Label htmlFor="prov-prio">{t('create.priority')}</Label>
                 <Input
                   id="prov-prio"
                   type="number"

@@ -1,0 +1,11 @@
+{
+  "title": "审计日志",
+  "description": "管理端的写操作记录",
+  "empty": "暂无操作记录",
+  "time": "时间",
+  "actor": "操作者",
+  "action": "动作",
+  "target": "目标",
+  "detailTitle": "审计 #{{id}}",
+  "detail": "详情"
+}

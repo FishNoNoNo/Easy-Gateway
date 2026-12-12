@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { useTranslation } from 'react-i18next'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
@@ -16,8 +17,11 @@ export function StatusSwitch({
   /** What is being toggled, e.g. "用户" or "密钥". */
   subject: string
 }) {
-  const label = checked ? `停用${subject}` : `启用${subject}`
-  const hint = disabled ? (disabledReason ?? `${subject}不可用`) : pending ? '正在保存…' : label
+  const { t } = useTranslation('common')
+  // subject arrives already translated by the caller; it is interpolated, not
+  // looked up, so a caller without a locale key still shows something useful.
+  const action = checked ? t('action.disable') : t('action.enable')
+  const hint = disabled ? (disabledReason ?? subject) : pending ? t('state.loading') : `${action} ${subject}`
 
   return (
     <Tooltip>

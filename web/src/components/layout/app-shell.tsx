@@ -1,36 +1,43 @@
 import * as React from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
-import { Menu, LogOut } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { Home, LogOut, Menu } from 'lucide-react'
 import { Sidebar } from './sidebar'
 import { ThemeToggle } from '../theme-toggle'
+import { LanguageSwitch } from '../language-switch'
 import { Button } from '../ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
 import { useAuth } from '@/hooks/auth'
 import { cn } from '@/lib/utils'
 
-const titles: Record<string, string> = {
-  '/overview': '概览',
-  '/playground': '游乐场',
-  '/providers': '供应商',
-  '/models': '模型',
-  '/profile': '个人资料',
-  '/keys': 'API 密钥',
-  '/users': '用户',
-  '/requests': '调用记录',
-  '/audit': '审计日志',
-  '/settings': '设置',
-}
+// titles maps a path prefix to its nav translation key; the longest match wins
+// so /users/:id can fall back to the list's heading plus a detail suffix.
+const titles: { path: string; key: string }[] = [
+  { path: '/overview', key: 'overview' },
+  { path: '/playground', key: 'playground' },
+  { path: '/providers', key: 'providers' },
+  { path: '/models', key: 'models' },
+  { path: '/profile', key: 'profile' },
+  { path: '/keys', key: 'keys' },
+  { path: '/users', key: 'users' },
+  { path: '/requests', key: 'requests' },
+  { path: '/audit', key: 'audit' },
+  { path: '/settings', key: 'settings' },
+]
 
 export function AppShell() {
   const [mobileOpen, setMobileOpen] = React.useState(false)
   const location = useLocation()
   const { logout } = useAuth()
+  const { t } = useTranslation(['nav', 'common'])
 
   // Close the mobile sidebar on navigation.
   React.useEffect(() => setMobileOpen(false), [location.pathname])
 
-  const title =
-    titles[location.pathname] ??
-    (location.pathname.startsWith('/users/') ? '用户详情' : '')
+  const match = titles.find((e) => location.pathname.startsWith(e.path))
+  const title = location.pathname.startsWith('/users/') && location.pathname !== '/users'
+    ? t('userDetail')
+    : match ? t(`${match.key}`) : ''
 
   return (
     <div className="flex h-screen bg-background">
@@ -54,20 +61,31 @@ export function AppShell() {
             size="icon"
             className="md:hidden"
             onClick={() => setMobileOpen(true)}
-            aria-label="打开菜单"
+            aria-label={t('menu')}
           >
             <Menu className="h-4 w-4" />
           </Button>
           <Link to="/overview" className="flex items-center gap-2 text-sm font-medium md:hidden">
             <img src="/favicon.svg" alt="" className="h-5 w-5" />
-            easy gateway
+            {t('common:app.name')}
           </Link>
           <span className={cn('hidden text-sm font-medium md:block')}>{title}</span>
           <div className="ml-auto flex items-center gap-2">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="icon-sm" asChild>
+                  <Link to="/" aria-label={t('common:app.name')}>
+                    <Home className="h-4 w-4" />
+                  </Link>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t('common:app.name')}</TooltipContent>
+            </Tooltip>
+            <LanguageSwitch />
             <ThemeToggle />
             <Button variant="ghost" size="sm" onClick={logout}>
               <LogOut className="mr-1 h-3.5 w-3.5" />
-              退出
+              {t('common:action.signOut')}
             </Button>
           </div>
         </header>

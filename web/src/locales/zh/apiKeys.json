@@ -1,0 +1,42 @@
+{
+  "title": "API 密钥",
+  "description": "客户端调用网关 /v1 接口时使用的凭证；完整密钥只在签发时显示一次",
+  "issue": "签发密钥",
+  "allUsers": "全部用户",
+  "selfHint": "默认显示你自己的密钥",
+  "empty": "还没有 API 密钥。点击「签发密钥」为某个用户创建一个。",
+  "revoked": "已吊销",
+  "revokeFailed": "吊销失败",
+  "updatedFailed": "更新失败",
+  "revokeConfirm": "吊销密钥「{{name}}」？此操作不可恢复。",
+  "issuedTitle": "密钥已创建",
+  "issuedDesc": "完整密钥只显示这一次，请立即保存。",
+  "createFailed": "创建失败",
+  "createTitle": "签发 API 密钥",
+  "currentAccount": "当前账户",
+  "selectUser": "选择用户",
+  "namePlaceholder": "如 prod-server",
+  "saved": "已保存",
+  "saveFailed": "保存失败",
+  "editTitle": "编辑密钥 · {{prefix}}…",
+  "hashNote": "已用额度与哈希不可修改；如需更换密钥内容请吊销后重新签发。",
+  "columns": {
+    "name": "名称",
+    "unnamed": "(未命名)",
+    "testKey": "测试密钥",
+    "prefix": "密钥前缀",
+    "prefixHint": "完整密钥只在签发时显示一次",
+    "status": "启用",
+    "quota": "额度 / 已用",
+    "rpm": "RPM",
+    "created": "创建时间"
+  },
+  "subject": "密钥",
+  "form": {
+    "owner": "所属用户",
+    "name": "名称",
+    "quota": "额度（USD，0 = 不限）",
+    "rpm": "RPM（0 = 不限）",
+    "status": "状态"
+  }
+}

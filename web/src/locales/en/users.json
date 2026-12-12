@@ -1,0 +1,30 @@
+{
+  "title": "Users",
+  "description": "Tenant accounts, quotas and key ownership",
+  "new": "New user",
+  "searchPlaceholder": "Search email, press Enter",
+  "allRoles": "All roles",
+  "empty": "No users yet",
+  "created": "User created",
+  "createFailed": "Creation failed",
+  "updatedFailed": "Update failed",
+  "cannotDisableSelf": "You cannot disable the account you are signed in as",
+  "createTitle": "New user",
+  "columns": {
+    "user": "User",
+    "role": "Role",
+    "enabled": "Enabled",
+    "quota": "Quota / used",
+    "keys": "Keys",
+    "today": "Today's requests / cost",
+    "lastSeen": "Last active",
+    "created": "Created"
+  },
+  "form": {
+    "email": "Email",
+    "password": "Password",
+    "role": "Role",
+    "quota": "Quota (USD)",
+    "rpm": "RPM"
+  }
+}

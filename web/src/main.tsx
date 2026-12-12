@@ -7,6 +7,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { AuthProvider } from '@/hooks/auth'
 import { ThemeProvider } from '@/hooks/theme'
 import { App } from '@/App'
+import '@/lib/i18n'
 import './index.css'
 
 const queryClient = new QueryClient({

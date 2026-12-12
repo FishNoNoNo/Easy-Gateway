@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Copy, Plus, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -20,10 +21,11 @@ import type { ApiKey, IssuedKey, User } from '@/types/api'
 export function ApiKeysPage() {
   const qc = useQueryClient()
   const { auth } = useAuth()
+  const { t } = useTranslation(['apiKeys', 'common'])
   const isAdmin = auth.role === 'admin'
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(20)
-  // "我的" section: own keys first, even for an administrator. An admin can
+  // "My" section: own keys first, even for an administrator. An admin can
   // still switch the filter to another user or to everyone.
   const [userFilter, setUserFilter] = React.useState(auth.userID)
   const [editing, setEditing] = React.useState<ApiKey | null>(null)
@@ -45,10 +47,10 @@ export function ApiKeysPage() {
   const del = useMutation({
     mutationFn: (id: string) => api.deleteApiKey(id),
     onSuccess: () => {
-      toast.success('已吊销')
+      toast.success(t('revoked'))
       qc.invalidateQueries({ queryKey: ['api-keys'] })
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '吊销失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('revokeFailed')),
   })
 
   // In-row enable/disable, optimistic with rollback like the users page.
@@ -70,7 +72,7 @@ export function ApiKeysPage() {
     },
     onError: (e, _vars, ctx) => {
       for (const [key, data] of ctx?.prev ?? []) qc.setQueryData(key, data)
-      toast.error(e instanceof ApiError ? e.message : '更新失败')
+      toast.error(e instanceof ApiError ? e.message : t('updatedFailed'))
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ['api-keys'] })
@@ -81,13 +83,13 @@ export function ApiKeysPage() {
   const columns: Column<ApiKey>[] = [
     {
       key: 'name',
-      header: '名称',
+      header: t('columns.name'),
       cell: (k) => (
         <div>
           <div className="flex items-center gap-1.5">
-            <span className="font-medium">{k.name || '(未命名)'}</span>
+            <span className="font-medium">{k.name || t('columns.unnamed')}</span>
             {k.purpose === 'playground' && (
-              <Badge variant="outline" className="text-[10px]">测试密钥</Badge>
+              <Badge variant="outline" className="text-[10px]">{t('columns.testKey')}</Badge>
             )}
           </div>
           <div className="text-xs text-muted-foreground">{k.user_email || k.user_id}</div>
@@ -98,19 +100,19 @@ export function ApiKeysPage() {
       key: 'prefix',
       // The full key is only ever held at issuance: the row stores nothing but
       // a hash, so there is deliberately nothing here to copy.
-      header: '密钥前缀',
+      header: t('columns.prefix'),
       cell: (k) => (
-        <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs" title="完整密钥只在签发时显示一次">
+        <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs" title={t('columns.prefixHint')}>
           {k.prefix}…
         </code>
       ),
     },
     {
       key: 'status',
-      header: '启用',
+      header: t('columns.status'),
       cell: (k) => (
         <StatusSwitch
-          subject="密钥"
+          subject={t('subject')}
           checked={k.status === 'active'}
           pending={toggleStatus.isPending && toggleStatus.variables?.k.id === k.id}
           onChange={(active) => toggleStatus.mutate({ k, active })}
@@ -119,34 +121,34 @@ export function ApiKeysPage() {
     },
     {
       key: 'quota',
-      header: '额度 / 已用',
+      header: t('columns.quota'),
       align: 'right',
       cell: (k) => (
         <div className="tabular-nums">
-          <div>{k.quota_micros === 0 ? '不限' : formatUsd(k.quota_micros, 2)}</div>
+          <div>{k.quota_micros === 0 ? t('common:units.unlimited') : formatUsd(k.quota_micros, 2)}</div>
           <div className="text-xs text-muted-foreground">{formatUsd(k.used_micros, 4)}</div>
         </div>
       ),
     },
     {
       key: 'rpm',
-      header: 'RPM',
+      header: t('columns.rpm'),
       align: 'right',
-      cell: (k) => <span className="tabular-nums">{k.rpm_limit || '不限'}</span>,
+      cell: (k) => <span className="tabular-nums">{k.rpm_limit || t('common:units.unlimited')}</span>,
     },
-    { key: 'created', header: '创建时间', cell: (k) => <span className="text-xs">{formatTime(k.created_at)}</span> },
+    { key: 'created', header: t('columns.created'), cell: (k) => <span className="text-xs">{formatTime(k.created_at)}</span> },
     {
       key: 'actions',
       header: '',
       align: 'right',
       cell: (k) => (
         <div className="flex justify-end gap-1">
-          <Button variant="ghost" size="sm" onClick={() => setEditing(k)}>编辑</Button>
+          <Button variant="ghost" size="sm" onClick={() => setEditing(k)}>{t('common:action.edit')}</Button>
           <Button
             variant="ghost"
             size="sm"
             onClick={() => {
-              if (confirm(`吊销密钥「${k.name || k.id}」？此操作不可恢复。`)) del.mutate(k.id)
+              if (confirm(t('revokeConfirm', { name: k.name || k.id }))) del.mutate(k.id)
             }}
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -159,12 +161,12 @@ export function ApiKeysPage() {
   return (
     <div>
       <PageHeader
-        title="API 密钥"
-        description="客户端调用网关 /v1 接口时使用的凭证；完整密钥只在签发时显示一次"
+        title={t('title')}
+        description={t('description')}
         actions={
           <Button size="sm" onClick={() => setCreating(true)}>
             <Plus className="mr-1 h-3.5 w-3.5" />
-            签发密钥
+            {t('issue')}
           </Button>
         }
       />
@@ -172,20 +174,18 @@ export function ApiKeysPage() {
       {isAdmin && (
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <Select value={userFilter || 'all'} onValueChange={(v) => { setUserFilter(v === 'all' ? '' : v); setPage(1) }}>
-            <SelectTrigger className="w-52"><SelectValue placeholder="全部用户" /></SelectTrigger>
+            <SelectTrigger className="w-52"><SelectValue placeholder={t('allUsers')} /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">全部用户</SelectItem>
+              <SelectItem value="all">{t('allUsers')}</SelectItem>
               {(users.data?.items ?? []).map((u: User) => (
                 <SelectItem key={u.id} value={u.id}>
                   {u.email}
-                  {u.id === auth.userID && <span className="text-xs text-muted-foreground">（我）</span>}
+                  {u.id === auth.userID && <span className="text-xs text-muted-foreground">{t('requests:me')}</span>}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
-          <span className="text-xs text-muted-foreground">
-            默认显示你自己的密钥
-          </span>
+          <span className="text-xs text-muted-foreground">{t('selfHint')}</span>
         </div>
       )}
 
@@ -193,7 +193,7 @@ export function ApiKeysPage() {
         columns={columns}
         rows={keys.data?.items ?? []}
         loading={keys.isLoading}
-        empty="还没有 API 密钥。点击「签发密钥」为某个用户创建一个。"
+        empty={t('empty')}
         rowKey={(k) => k.id}
         page={page}
         pageSize={pageSize}
@@ -220,15 +220,15 @@ export function ApiKeysPage() {
         <Dialog
           open
           onClose={() => setIssued(null)}
-          title="密钥已创建"
-          description="完整密钥只显示这一次，请立即保存。"
+          title={t('issuedTitle')}
+          description={t('issuedDesc')}
         >
           <div className="rounded-md border bg-muted p-3">
             <code className="break-all font-mono text-sm">{issued.key}</code>
           </div>
-          <Button className="mt-3 w-full" onClick={() => copy(issued.key)}>
+          <Button className="mt-3 w-full" onClick={() => copy(issued.key, t)}>
             <Copy className="mr-1 h-3.5 w-3.5" />
-            复制
+            {t('common:action.copy')}
           </Button>
         </Dialog>
       )}
@@ -258,6 +258,7 @@ function CreateKeyDialog({
   onClose: () => void
   onCreated: (k: IssuedKey) => void
 }) {
+  const { t } = useTranslation(['apiKeys', 'common'])
   const [userID, setUserID] = React.useState(defaultUserID || users[0]?.id || '')
   const [name, setName] = React.useState('')
   const [quota, setQuota] = React.useState(0)
@@ -274,33 +275,33 @@ function CreateKeyDialog({
         quota_micros: usdToMicros(quota), rpm_limit: rpm,
       }),
     onSuccess: onCreated,
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '创建失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('createFailed')),
   })
 
   return (
     <Dialog
       open
       onClose={onClose}
-      title="签发 API 密钥"
+      title={t('createTitle')}
       footer={
         <>
-          <Button variant="outline" onClick={onClose}>取消</Button>
+          <Button variant="outline" onClick={onClose}>{t('common:action.cancel')}</Button>
           <Button onClick={() => create.mutate()} disabled={!userID || create.isPending}>
-            签发
+            {t('issue')}
           </Button>
         </>
       }
     >
       <div className="space-y-3">
         <div className="space-y-1.5">
-          <Label>所属用户</Label>
+          <Label>{t('form.owner')}</Label>
           {selfOnly ? (
             <p className="rounded-md border px-3 py-2 text-sm">
-              {ownerLabel || userID || '当前账户'}
+              {ownerLabel || userID || t('currentAccount')}
             </p>
           ) : (
             <Select value={userID} onValueChange={setUserID}>
-              <SelectTrigger className="w-full"><SelectValue placeholder="选择用户" /></SelectTrigger>
+              <SelectTrigger className="w-full"><SelectValue placeholder={t('selectUser')} /></SelectTrigger>
               <SelectContent>
                 {users.map((u) => (
                   <SelectItem key={u.id} value={u.id}>{u.email}</SelectItem>
@@ -310,16 +311,16 @@ function CreateKeyDialog({
           )}
         </div>
         <div className="space-y-1.5">
-          <Label>名称</Label>
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="如 prod-server" />
+          <Label>{t('form.name')}</Label>
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('namePlaceholder')} />
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1.5">
-            <Label>额度（USD，0 = 不限）</Label>
+            <Label>{t('form.quota')}</Label>
             <Input type="number" value={quota} onChange={(e) => setQuota(Number(e.target.value))} />
           </div>
           <div className="space-y-1.5">
-            <Label>RPM（0 = 不限）</Label>
+            <Label>{t('form.rpm')}</Label>
             <Input type="number" value={rpm} onChange={(e) => setRPM(Number(e.target.value))} />
           </div>
         </div>
@@ -335,6 +336,7 @@ function EditKeyDialog({
   onClose: () => void
   onSaved: () => void
 }) {
+  const { t } = useTranslation(['apiKeys', 'common'])
   const [name, setName] = React.useState(apiKey.name)
   const [status, setStatus] = React.useState(apiKey.status)
   const [quota, setQuota] = React.useState(apiKey.quota_micros / 1e6)
@@ -346,63 +348,60 @@ function EditKeyDialog({
         name, status, quota_micros: usdToMicros(quota), rpm_limit: rpm,
       }),
     onSuccess: () => {
-      toast.success('已保存')
+      toast.success(t('saved'))
       onSaved()
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '保存失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('saveFailed')),
   })
 
   return (
     <Dialog
       open
       onClose={onClose}
-      title={`编辑密钥 · ${apiKey.prefix}…`}
+      title={t('editTitle', { prefix: apiKey.prefix })}
       footer={
         <>
-          <Button variant="outline" onClick={onClose}>取消</Button>
-          <Button onClick={() => save.mutate()} disabled={save.isPending}>保存</Button>
+          <Button variant="outline" onClick={onClose}>{t('common:action.cancel')}</Button>
+          <Button onClick={() => save.mutate()} disabled={save.isPending}>{t('common:action.save')}</Button>
         </>
       }
     >
       <div className="space-y-3">
         <div className="space-y-1.5">
-          <Label>名称</Label>
+          <Label>{t('form.name')}</Label>
           <Input value={name} onChange={(e) => setName(e.target.value)} />
         </div>
         <div className="space-y-1.5">
-          <Label>状态</Label>
+          <Label>{t('form.status')}</Label>
           <Select value={status} onValueChange={setStatus}>
             <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="active">已启用</SelectItem>
-              <SelectItem value="disabled">已禁用</SelectItem>
+              <SelectItem value="active">{t('common:status.active')}</SelectItem>
+              <SelectItem value="disabled">{t('common:status.disabled')}</SelectItem>
             </SelectContent>
           </Select>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1.5">
-            <Label>额度（USD，0 = 不限）</Label>
+            <Label>{t('form.quota')}</Label>
             <Input type="number" value={quota} onChange={(e) => setQuota(Number(e.target.value))} />
           </div>
           <div className="space-y-1.5">
-            <Label>RPM（0 = 不限）</Label>
+            <Label>{t('form.rpm')}</Label>
             <Input type="number" value={rpm} onChange={(e) => setRPM(Number(e.target.value))} />
           </div>
         </div>
-        <p className="text-xs text-muted-foreground">
-          已用额度与哈希不可修改；如需更换密钥内容请吊销后重新签发。
-        </p>
+        <p className="text-xs text-muted-foreground">{t('hashNote')}</p>
       </div>
     </Dialog>
   )
 }
 
-async function copy(text: string) {
+async function copy(text: string, t: (k: string) => string) {
   try {
     await navigator.clipboard.writeText(text)
-    toast.success('已复制')
+    toast.success(t('common:copy.done'))
   } catch {
-    toast.error('复制失败')
+    toast.error(t('common:copy.failed'))
   }
 }
-

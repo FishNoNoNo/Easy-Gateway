@@ -1,0 +1,17 @@
+{
+  "overview": "Overview",
+  "playground": "Playground",
+  "requests": "Requests",
+  "mine": "Mine",
+  "profile": "Profile",
+  "keys": "API keys",
+  "admin": "Admin",
+  "providers": "Providers",
+  "models": "Models",
+  "users": "Users",
+  "system": "System",
+  "audit": "Audit log",
+  "settings": "Settings",
+  "userDetail": "User detail",
+  "menu": "Open menu"
+}

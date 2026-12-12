@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Layers, Search } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
@@ -18,6 +19,7 @@ import type { ModelView } from '@/types/api'
 export function ModelsPage() {
   const qc = useQueryClient()
   const navigate = useNavigate()
+  const { t } = useTranslation(['models', 'common'])
   const [q, setQ] = React.useState('')
 
   const models = useQuery({ queryKey: ['models'], queryFn: () => api.models() })
@@ -53,25 +55,27 @@ export function ModelsPage() {
       qc.invalidateQueries({ queryKey: ['models'] })
       qc.invalidateQueries({ queryKey: ['playground-models'] })
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '更新失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('updatedFailed')),
   })
 
   const columns: Column<ModelView>[] = [
     {
       key: 'name',
-      header: '对外名称',
+      header: t('columns.name'),
       cell: (m) => (
         <div>
           <div className="font-mono text-sm font-medium">{m.name}</div>
           {m.alias && (
-            <div className="text-xs text-muted-foreground">原名 {m.id}</div>
+            <div className="text-xs text-muted-foreground">
+              {t('columns.originalName', { id: m.id })}
+            </div>
           )}
         </div>
       ),
     },
     {
       key: 'provider',
-      header: '供应商',
+      header: t('columns.provider'),
       cell: (m) => (
         <div>
           <div className="text-sm">{m.provider_name || m.provider_id}</div>
@@ -79,15 +83,15 @@ export function ModelsPage() {
         </div>
       ),
     },
-    { key: 'kind', header: '类型', cell: (m) => <Badge variant="outline">{m.kind}</Badge> },
+    { key: 'kind', header: t('columns.kind'), cell: (m) => <Badge variant="outline">{m.kind}</Badge> },
     {
       key: 'targets',
-      header: '目标',
+      header: t('columns.targets'),
       align: 'right',
       cell: (m) => {
         const n = targetsByName.get(m.name.toLowerCase()) ?? 0
         return n > 1 ? (
-          <Badge variant="success">{n} 个供应商</Badge>
+          <Badge variant="success">{t('columns.providersWith', { count: n })}</Badge>
         ) : (
           <span className="text-xs text-muted-foreground">{n || 0}</span>
         )
@@ -95,7 +99,7 @@ export function ModelsPage() {
     },
     {
       key: 'routing',
-      header: '权重 / 优先级',
+      header: t('columns.routing'),
       align: 'right',
       cell: (m) => (
         <span className="font-mono text-xs text-muted-foreground">
@@ -105,7 +109,7 @@ export function ModelsPage() {
     },
     {
       key: 'enabled',
-      header: '启用',
+      header: t('columns.enabled'),
       cell: (m) => (
         <Switch
           checked={m.enabled && m.provider_ok}
@@ -118,10 +122,7 @@ export function ModelsPage() {
 
   return (
     <div>
-      <PageHeader
-        title="模型"
-        description="所有供应商已添加的模型。对外名称默认是模型 ID，设置别名后只暴露别名。在供应商抽屉里从插件支持的模型中选择添加。"
-      />
+      <PageHeader title={t('title')} description={t('description')} />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <div className="relative w-64">
@@ -129,16 +130,19 @@ export function ModelsPage() {
           <Input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="搜索模型或供应商"
+            placeholder={t('searchPlaceholder')}
             className="pl-8"
           />
         </div>
         <Button variant="outline" size="sm" onClick={() => models.refetch()}>
           <Layers className="mr-1 h-3.5 w-3.5" />
-          刷新
+          {t('refresh')}
         </Button>
         <span className="text-xs text-muted-foreground">
-          {rows.length} 个模型 / {new Set((models.data ?? []).map((m) => m.name.toLowerCase())).size} 个对外名称
+          {t('summary', {
+            models: rows.length,
+            names: new Set((models.data ?? []).map((m) => m.name.toLowerCase())).size,
+          })}
         </span>
       </div>
 
@@ -146,9 +150,9 @@ export function ModelsPage() {
         columns={columns}
         rows={rows}
         loading={models.isLoading}
-        empty="还没有模型。加载供应商适配器后会自动出现。"
+        empty={t('empty')}
         rowKey={(m) => m.provider_id + '/' + m.id}
-        onRowClick={(m) => navigate('/providers')}
+        onRowClick={() => navigate('/providers')}
       />
     </div>
   )

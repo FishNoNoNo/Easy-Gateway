@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
   AudioLines, Image as ImageIcon, MessageSquare, Plus, Send, Shapes, Sparkles, Square, Video, X,
@@ -22,16 +23,17 @@ import type { Kind, PlaygroundModel } from '@/types/api'
 
 // One panel per modality; panels differ only in the payload they build and how
 // they show the result.
-const KINDS: { kind: Kind; label: string; icon: typeof MessageSquare }[] = [
-  { kind: 'chat', label: '对话', icon: MessageSquare },
-  { kind: 'image', label: '图片', icon: ImageIcon },
-  { kind: 'speech', label: '语音合成', icon: AudioLines },
-  { kind: 'embedding', label: '向量', icon: Shapes },
-  { kind: 'video', label: '视频', icon: Video },
-  { kind: 'moderation', label: '审核', icon: Sparkles },
+const KINDS: { kind: Kind; icon: typeof MessageSquare }[] = [
+  { kind: 'chat', icon: MessageSquare },
+  { kind: 'image', icon: ImageIcon },
+  { kind: 'speech', icon: AudioLines },
+  { kind: 'embedding', icon: Shapes },
+  { kind: 'video', icon: Video },
+  { kind: 'moderation', icon: Sparkles },
 ]
 
 export function PlaygroundPage() {
+  const { t } = useTranslation(['playground', 'common'])
   const { data: models, isLoading } = useQuery({
     queryKey: ['playground-models'],
     queryFn: api.playgroundModels,
@@ -53,15 +55,17 @@ export function PlaygroundPage() {
 
   if (isLoading) return <Skeleton className="h-96" />
 
+  const kindLabel = (k: Kind) => t(`common:kind.${k}`, { defaultValue: k })
+
   return (
     <div>
       <PageHeader
-        title="游乐场"
-        description="直接调用网关的全部模态接口，结果不计入生产统计之外的用途"
+        title={t('title')}
+        description={t('description')}
       />
 
       <div className="mb-4 flex flex-wrap gap-1 rounded-lg border bg-card p-1">
-        {KINDS.map(({ kind: k, label, icon: Icon }) => {
+        {KINDS.map(({ kind: k, icon: Icon }) => {
           const count = (models ?? []).filter((m) => m.kind === k).length
           const button = (
             <button
@@ -79,7 +83,7 @@ export function PlaygroundPage() {
               )}
             >
               <Icon className="h-3.5 w-3.5" />
-              {label}
+              {kindLabel(k)}
               <span className="text-[10px] opacity-70">{count}</span>
             </button>
           )
@@ -90,7 +94,7 @@ export function PlaygroundPage() {
               <TooltipTrigger asChild>
                 <span className="inline-flex">{button}</span>
               </TooltipTrigger>
-              <TooltipContent>没有该类型的模型</TooltipContent>
+              <TooltipContent>{t('noModelsOfKind')}</TooltipContent>
             </Tooltip>
           ) : (
             button
@@ -101,9 +105,9 @@ export function PlaygroundPage() {
       {available.length === 0 ? (
         <Card>
           <CardContent className="py-16 text-center text-sm text-muted-foreground">
-            没有可用的「{KINDS.find((k) => k.kind === kind)?.label}」模型。
+            {t('empty', { kind: kindLabel(kind) })}
             <br />
-            请先在「供应商」页面加载包含该模态模型的适配器。
+            {t('emptyHint')}
           </CardContent>
         </Card>
       ) : (
@@ -129,12 +133,13 @@ function ModelPicker({
   value: string
   onChange: (v: string) => void
 }) {
+  const { t } = useTranslation('playground')
   const selected = models.find((m) => m.name === value)
   return (
     <div className="flex flex-wrap items-center gap-3">
       <div className="w-64">
         <Select value={value} onValueChange={onChange}>
-          <SelectTrigger><SelectValue placeholder="选择模型" /></SelectTrigger>
+          <SelectTrigger><SelectValue placeholder={t('selectModel')} /></SelectTrigger>
           <SelectContent>
             {models.map((m) => (
               <SelectItem key={m.name} value={m.name}>{m.name}</SelectItem>
@@ -168,8 +173,8 @@ interface Exchange {
   error?: string
 }
 
-function formatJSON(v: unknown): string {
-  if (v === undefined) return '（等待响应）'
+function formatJSON(v: unknown, waiting: string): string {
+  if (v === undefined) return waiting
   if (typeof v === 'string') return v
   try {
     return JSON.stringify(v, null, 2)
@@ -179,33 +184,40 @@ function formatJSON(v: unknown): string {
 }
 
 function ExchangeView({ exchange }: { exchange: Exchange | null }) {
+  const { t } = useTranslation('playground')
   return (
     <Card>
       <CardHeader className="flex-row items-center justify-between space-y-0">
         <div>
-          <CardTitle>JSON 预览</CardTitle>
-          <CardDescription>展示本次请求体与响应原文</CardDescription>
+          <CardTitle>{t('preview.title')}</CardTitle>
+          <CardDescription>{t('preview.desc')}</CardDescription>
         </div>
         {exchange && (
           <Badge variant={exchange.error ? 'danger' : exchange.response === undefined ? 'warning' : 'success'}>
-            {exchange.error ? '出错' : exchange.response === undefined ? '请求中' : 'OK'}
+            {exchange.error
+              ? t('preview.error')
+              : exchange.response === undefined
+                ? t('preview.requesting')
+                : 'OK'}
           </Badge>
         )}
       </CardHeader>
       <CardContent>
         {!exchange ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">发送一次请求后，这里会显示请求和响应的 JSON</p>
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            {t('preview.empty')}
+          </p>
         ) : (
           <div className="grid gap-3 lg:grid-cols-2">
             <div className="min-w-0">
               <div className="mb-1 font-mono text-[11px] text-muted-foreground">POST {exchange.path}</div>
               <pre className="max-h-72 overflow-auto rounded-md bg-muted p-3 text-[11px] leading-relaxed">
-                {formatJSON(exchange.request)}
+                {formatJSON(exchange.request, t('preview.waiting'))}
               </pre>
             </div>
             <div className="min-w-0">
               <div className="mb-1 font-mono text-[11px] text-muted-foreground">
-                响应{exchange.note ? ` · ${exchange.note}` : ''}
+                {t('preview.response')}{exchange.note ? ` · ${exchange.note}` : ''}
               </div>
               <pre
                 className={cn(
@@ -213,7 +225,7 @@ function ExchangeView({ exchange }: { exchange: Exchange | null }) {
                   exchange.error && 'text-red-600 dark:text-red-400',
                 )}
               >
-                {exchange.error ? exchange.error : formatJSON(exchange.response)}
+                {exchange.error ? exchange.error : formatJSON(exchange.response, t('preview.waiting'))}
               </pre>
             </div>
           </div>
@@ -234,12 +246,7 @@ interface ExtraField {
   value: string
 }
 
-const FIELD_TYPES: { value: FieldType; label: string }[] = [
-  { value: 'string', label: '字符串' },
-  { value: 'number', label: '数字' },
-  { value: 'boolean', label: '布尔' },
-  { value: 'json', label: 'JSON' },
-]
+const FIELD_TYPES: FieldType[] = ['string', 'number', 'boolean', 'json']
 
 // Keys the panel supplies; an extra field may not shadow them.
 const RESERVED: Partial<Record<Kind, string[]>> = {
@@ -252,7 +259,11 @@ const RESERVED: Partial<Record<Kind, string[]>> = {
 }
 
 /** collect turns the extra rows into payload entries. */
-function collect(fields: ExtraField[], reserved: string[]): {
+function collect(
+  fields: ExtraField[],
+  reserved: string[],
+  msg: (key: string, k: 'errReserved' | 'errNumber' | 'errJSON') => string,
+): {
   out: Record<string, unknown>
   errors: string[]
 } {
@@ -262,14 +273,14 @@ function collect(fields: ExtraField[], reserved: string[]): {
     const key = f.key.trim()
     if (!key) continue
     if (reserved.includes(key)) {
-      errors.push(`「${key}」由表单必填项提供，无需重复添加`)
+      errors.push(msg(key, 'errReserved'))
       continue
     }
     switch (f.type) {
       case 'number': {
         const n = Number(f.value)
         if (f.value.trim() === '' || Number.isNaN(n)) {
-          errors.push(`「${key}」需要一个数字`)
+          errors.push(msg(key, 'errNumber'))
         } else {
           out[key] = n
         }
@@ -282,7 +293,7 @@ function collect(fields: ExtraField[], reserved: string[]): {
         try {
           out[key] = JSON.parse(f.value)
         } catch {
-          errors.push(`「${key}」不是合法 JSON`)
+          errors.push(msg(key, 'errJSON'))
         }
         break
       default:
@@ -299,6 +310,7 @@ function ExtraFields({
   onChange: React.Dispatch<React.SetStateAction<ExtraField[]>>
   hint?: string
 }) {
+  const { t } = useTranslation('playground')
   const nextID = React.useRef(0)
 
   function add() {
@@ -316,15 +328,15 @@ function ExtraFields({
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Label className="text-muted-foreground">附加字段</Label>
+        <Label className="text-muted-foreground">{t('fields.title')}</Label>
         <Button type="button" variant="outline" size="sm" onClick={add}>
           <Plus className="h-3.5 w-3.5" />
-          添加字段
+          {t('fields.add')}
         </Button>
       </div>
       {fields.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          表单只包含必填项。{hint ?? '其余参数通过「添加字段」加入请求体，例如 temperature、size、negative_prompt。'}
+          {hint ?? t('fields.hintDefault')}
         </p>
       ) : (
         <div className="space-y-2">
@@ -333,7 +345,7 @@ function ExtraFields({
               <Input
                 value={f.key}
                 onChange={(e) => patch(f.id, { key: e.target.value })}
-                placeholder="字段名"
+                placeholder={t('fields.keyPlaceholder')}
                 className="w-36 font-mono text-xs"
               />
               <Select
@@ -348,8 +360,8 @@ function ExtraFields({
               >
                 <SelectTrigger size="sm" className="w-24"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {FIELD_TYPES.map((t) => (
-                    <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>
+                  {FIELD_TYPES.map((ft) => (
+                    <SelectItem key={ft} value={ft}>{t(`fields.type.${ft}`)}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
@@ -365,14 +377,16 @@ function ExtraFields({
                 <Input
                   value={f.value}
                   onChange={(e) => patch(f.id, { value: e.target.value })}
-                  placeholder='例如 {"a":1} 或 [1,2]'
+                  placeholder={t('fields.jsonPlaceholder')}
                   className="w-56 font-mono text-xs"
                 />
               ) : (
                 <Input
                   value={f.value}
                   onChange={(e) => patch(f.id, { value: e.target.value })}
-                  placeholder={f.type === 'number' ? '数字' : '值'}
+                  placeholder={f.type === 'number'
+                    ? t('fields.numberPlaceholder')
+                    : t('fields.valuePlaceholder')}
                   inputMode={f.type === 'number' ? 'decimal' : undefined}
                   className="w-56 text-xs"
                 />
@@ -382,7 +396,7 @@ function ExtraFields({
                 variant="ghost"
                 size="icon-sm"
                 onClick={() => remove(f.id)}
-                aria-label={`删除字段 ${f.key || ''}`}
+                aria-label={t('fields.removeAria', { key: f.key || '' })}
               >
                 <X className="h-3.5 w-3.5" />
               </Button>
@@ -403,6 +417,7 @@ interface ChatTurn {
 }
 
 function ChatPanel({ model, onExchange }: { model: string; onExchange: (e: Exchange) => void }) {
+  const { t } = useTranslation('playground')
   const [input, setInput] = React.useState('')
   const [turns, setTurns] = React.useState<ChatTurn[]>([])
   const [busy, setBusy] = React.useState(false)
@@ -411,10 +426,13 @@ function ChatPanel({ model, onExchange }: { model: string; onExchange: (e: Excha
   const [fieldErrors, setFieldErrors] = React.useState<string[]>([])
   const abortRef = React.useRef<AbortController | null>(null)
 
+  const collectMsg = (key: string, k: 'errReserved' | 'errNumber' | 'errJSON') =>
+    t(`fields.${k}`, { key })
+
   async function send() {
     const text = input.trim()
     if (!text || busy) return
-    const { out: extra, errors } = collect(fields, RESERVED.chat ?? [])
+    const { out: extra, errors } = collect(fields, RESERVED.chat ?? [], collectMsg)
     if (errors.length > 0) {
       setFieldErrors(errors)
       return
@@ -432,46 +450,46 @@ function ChatPanel({ model, onExchange }: { model: string; onExchange: (e: Excha
       messages: history,
       ...extra,
     }
-    setTurns((t) => [...t, { role: 'user', content: text }])
+    setTurns((ts) => [...ts, { role: 'user', content: text }])
     setInput('')
     onExchange({ path: '/v1/chat/completions', request: payload, response: undefined })
 
     try {
       if (stream) {
         const full = await streamChat(payload, (partial) => {
-          setTurns((t) => {
-            const last = t[t.length - 1]
+          setTurns((ts) => {
+            const last = ts[ts.length - 1]
             if (last?.role === 'assistant') {
-              return [...t.slice(0, -1), { ...last, content: partial }]
+              return [...ts.slice(0, -1), { ...last, content: partial }]
             }
-            return [...t, { role: 'assistant', content: partial }]
+            return [...ts, { role: 'assistant', content: partial }]
           })
         })
         onExchange({
           path: '/v1/chat/completions',
           request: payload,
           response: { stream: true, content: full },
-          note: 'SSE 流式，已合并为完整文本',
+          note: t('chat.noteStream'),
         })
       } else {
         const res = (await api.playgroundProxy('/v1/chat/completions', payload)) as {
           choices?: { message?: { content?: string } }[]
         }
-        const reply = res.choices?.[0]?.message?.content ?? '(空响应)'
-        setTurns((t) => [...t, { role: 'assistant', content: reply }])
+        const reply = res.choices?.[0]?.message?.content ?? t('chat.emptyResponse')
+        setTurns((ts) => [...ts, { role: 'assistant', content: reply }])
         onExchange({ path: '/v1/chat/completions', request: payload, response: res })
       }
-      setTurns((t) => {
-        const last = t[t.length - 1]
+      setTurns((ts) => {
+        const last = ts[ts.length - 1]
         if (last?.role === 'assistant' && last.ms === undefined) {
-          return [...t.slice(0, -1), { ...last, ms: Math.round(performance.now() - started) }]
+          return [...ts.slice(0, -1), { ...last, ms: Math.round(performance.now() - started) }]
         }
-        return t
+        return ts
       })
     } catch (err) {
       const message = err instanceof ApiError ? err.message : String(err)
       toast.error(message)
-      setTurns((t) => [...t, { role: 'assistant', content: '⚠️ ' + message }])
+      setTurns((ts) => [...ts, { role: 'assistant', content: '⚠️ ' + message }])
       onExchange({ path: '/v1/chat/completions', request: payload, error: message })
     } finally {
       setBusy(false)
@@ -499,9 +517,11 @@ function ChatPanel({ model, onExchange }: { model: string; onExchange: (e: Excha
       } catch {
         /* not JSON: fall through to the raw text */
       }
-      throw new Error(errorMessage(parsed, raw.trim() || `流式请求失败 (${res.status})`))
+      throw new Error(errorMessage(
+        parsed, raw.trim() || t('streamFailed', { status: res.status })),
+      )
     }
-    if (!res.body) throw new Error(`流式请求失败 (${res.status})`)
+    if (!res.body) throw new Error(t('streamFailed', { status: res.status }))
 
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
@@ -537,32 +557,34 @@ function ChatPanel({ model, onExchange }: { model: string; onExchange: (e: Excha
     <Card className="flex flex-col">
       <CardHeader className="flex-row items-center justify-between space-y-0">
         <div>
-          <CardTitle>对话</CardTitle>
-          <CardDescription>必填：消息内容</CardDescription>
+          <CardTitle>{t('chat.title')}</CardTitle>
+          <CardDescription>{t('chat.desc')}</CardDescription>
         </div>
         <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
           <input type="checkbox" checked={stream} onChange={(e) => setStream(e.target.checked)} />
-          流式
+          {t('chat.stream')}
         </label>
       </CardHeader>
       <CardContent className="flex flex-col">
         <div className="max-h-[45vh] min-h-[220px] space-y-3 overflow-y-auto pr-1">
           {turns.length === 0 && (
-            <div className="py-10 text-center text-sm text-muted-foreground">发送一条消息开始</div>
+            <div className="py-10 text-center text-sm text-muted-foreground">
+              {t('chat.placeholder')}
+            </div>
           )}
-          {turns.map((t, i) => (
-            <div key={i} className={cn('flex', t.role === 'user' ? 'justify-end' : 'justify-start')}>
+          {turns.map((turn, i) => (
+            <div key={i} className={cn('flex', turn.role === 'user' ? 'justify-end' : 'justify-start')}>
               <div
                 className={cn(
                   'max-w-[75%] whitespace-pre-wrap rounded-lg px-3 py-2 text-sm',
-                  t.role === 'user'
+                  turn.role === 'user'
                     ? 'bg-primary text-primary-foreground'
                     : 'bg-muted text-foreground',
                 )}
               >
-                {t.content}
-                {t.ms !== undefined && (
-                  <div className="mt-1 text-[10px] opacity-60">{formatDuration(t.ms)}</div>
+                {turn.content}
+                {turn.ms !== undefined && (
+                  <div className="mt-1 text-[10px] opacity-60">{formatDuration(turn.ms)}</div>
                 )}
               </div>
             </div>
@@ -578,7 +600,7 @@ function ChatPanel({ model, onExchange }: { model: string; onExchange: (e: Excha
                 send()
               }
             }}
-            placeholder="输入消息，Enter 发送 / Shift+Enter 换行"
+            placeholder={t('chat.inputPlaceholder')}
             className="min-h-[44px] resize-none"
             rows={2}
           />
@@ -590,7 +612,7 @@ function ChatPanel({ model, onExchange }: { model: string; onExchange: (e: Excha
           <ExtraFields
             fields={fields}
             onChange={setFields}
-            hint="其余参数通过「添加字段」加入请求体，例如 temperature、max_tokens、top_p。"
+            hint={t('fields.hintChat')}
           />
           {fieldErrors.length > 0 && (
             <p className="text-xs text-red-600 dark:text-red-400">{fieldErrors.join('；')}</p>
@@ -618,6 +640,7 @@ const TERMINAL = ['completed', 'failed', 'canceled', 'expired']
 
 
 function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exchange) => void }) {
+  const { t } = useTranslation('playground')
   const [prompt, setPrompt] = React.useState('')
   const [fields, setFields] = React.useState<ExtraField[]>([])
   const [fieldErrors, setFieldErrors] = React.useState<string[]>([])
@@ -631,6 +654,9 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
   // The create payload, shown in the preview while polling.
   const created = React.useRef<unknown>(null)
 
+  const collectMsg = (key: string, k: 'errReserved' | 'errNumber' | 'errJSON') =>
+    t(`fields.${k}`, { key })
+
   const stop = React.useCallback(() => {
     if (timer.current) clearInterval(timer.current)
     timer.current = null
@@ -643,10 +669,10 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
   // polling timer only fires every 3s, which is too coarse for a clock.
   React.useEffect(() => {
     if (!busy) return
-    const t = setInterval(() => {
+    const tick = setInterval(() => {
       setElapsed(Math.round(performance.now() - startedAt.current))
     }, 1000)
-    return () => clearInterval(t)
+    return () => clearInterval(tick)
   }, [busy])
 
   async function poll(id: string) {
@@ -658,7 +684,7 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
         path: `/v1/images/${id}`,
         request: created.current,
         response: res,
-        note: 'GET 轮询任务状态',
+        note: t('image.pollNote'),
       })
       if (TERMINAL.includes(res.status)) {
         stop()
@@ -675,7 +701,7 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
   }
 
   async function generate() {
-    const { out: extra, errors } = collect(fields, RESERVED.image ?? [])
+    const { out: extra, errors } = collect(fields, RESERVED.image ?? [], collectMsg)
     if (errors.length > 0) {
       setFieldErrors(errors)
       return
@@ -695,7 +721,7 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
       // The gateway always answers with a task: an async upstream returns an
       // id to poll, a synchronous one comes back already completed.
       setJob(res)
-      onExchange({ path: '/v1/images', request: payload, response: res, note: '创建任务' })
+      onExchange({ path: '/v1/images', request: payload, response: res, note: t('image.createNote') })
       if (TERMINAL.includes(res.status)) {
         // Nothing to poll: this call was the whole generation.
         if (res.result && res.result.length > 0) setImages(res.result)
@@ -703,7 +729,7 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
         setBusy(false)
         return
       }
-      if (!res.id) throw new Error('任务响应缺少 id')
+      if (!res.id) throw new Error(t('image.missingID'))
       // Poll on an interval until the task reaches a terminal status. The
       // interval is not stopped here: it owns the rest of the request.
       timer.current = setInterval(() => void poll(res.id), 3000)
@@ -723,30 +749,30 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
   return (
     <Card>
       <CardHeader>
-        <CardTitle>图片生成</CardTitle>
-        <CardDescription>必填：提示词。异步模型返回任务，完成后结果在 result 里</CardDescription>
+        <CardTitle>{t('image.title')}</CardTitle>
+        <CardDescription>{t('image.desc')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-1.5">
-          <Label>提示词</Label>
+          <Label>{t('image.prompt')}</Label>
           <Textarea
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             rows={3}
-            placeholder="描述你想生成的图片"
+            placeholder={t('image.promptPlaceholder')}
           />
         </div>
         <ExtraFields
           fields={fields}
           onChange={setFields}
-          hint="其余参数通过「添加字段」加入请求体，例如 size、n、negative_prompt、quality。"
+          hint={t('fields.hintImage')}
         />
         {fieldErrors.length > 0 && (
           <p className="text-xs text-red-600 dark:text-red-400">{fieldErrors.join('；')}</p>
         )}
         <div className="flex items-center gap-3">
           <Button onClick={generate} disabled={busy || !prompt.trim()}>
-            {busy ? '生成中…' : '生成'}
+            {busy ? t('image.generating') : t('image.generate')}
           </Button>
           {elapsed > 0 && <span className="text-xs text-muted-foreground">{formatDuration(elapsed)}</span>}
         </div>
@@ -778,7 +804,7 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
               <img
                 key={i}
                 src={src}
-                alt={`生成结果 ${i + 1}`}
+                alt={t('image.resultAlt', { n: i + 1 })}
                 className="max-h-80 rounded-lg border object-contain"
               />
             ))}
@@ -792,14 +818,18 @@ function ImagePanel({ model, onExchange }: { model: string; onExchange: (e: Exch
 // ---- speech ----
 
 function SpeechPanel({ model, onExchange }: { model: string; onExchange: (e: Exchange) => void }) {
+  const { t } = useTranslation('playground')
   const [text, setText] = React.useState('')
   const [fields, setFields] = React.useState<ExtraField[]>([])
   const [fieldErrors, setFieldErrors] = React.useState<string[]>([])
   const [busy, setBusy] = React.useState(false)
   const [audioURL, setAudioURL] = React.useState('')
 
+  const collectMsg = (key: string, k: 'errReserved' | 'errNumber' | 'errJSON') =>
+    t(`fields.${k}`, { key })
+
   async function synth() {
-    const { out: extra, errors } = collect(fields, RESERVED.speech ?? [])
+    const { out: extra, errors } = collect(fields, RESERVED.speech ?? [], collectMsg)
     if (errors.length > 0) {
       setFieldErrors(errors)
       return
@@ -824,7 +854,9 @@ function SpeechPanel({ model, onExchange }: { model: string; onExchange: (e: Exc
         } catch {
           /* not JSON: fall through to the raw text */
         }
-        throw new Error(errorMessage(parsed, raw.trim() || `语音合成失败 (${res.status})`))
+        throw new Error(errorMessage(
+          parsed, raw.trim() || t('speech.failed', { status: res.status })),
+        )
       }
       const blob = await res.blob()
       setAudioURL(URL.createObjectURL(blob))
@@ -835,7 +867,7 @@ function SpeechPanel({ model, onExchange }: { model: string; onExchange: (e: Exc
           content_type: res.headers.get('Content-Type') || blob.type || 'application/octet-stream',
           bytes: blob.size,
         },
-        note: '二进制音频，以下为响应头摘要',
+        note: t('speech.note'),
       })
     } catch (err) {
       const message = err instanceof ApiError ? err.message : String(err)
@@ -849,29 +881,29 @@ function SpeechPanel({ model, onExchange }: { model: string; onExchange: (e: Exc
   return (
     <Card>
       <CardHeader>
-        <CardTitle>语音合成</CardTitle>
-        <CardDescription>必填：文本。返回二进制音频</CardDescription>
+        <CardTitle>{t('speech.title')}</CardTitle>
+        <CardDescription>{t('speech.desc')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-1.5">
-          <Label>文本</Label>
+          <Label>{t('speech.text')}</Label>
           <Textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
             rows={3}
-            placeholder="输入要合成的文本"
+            placeholder={t('speech.textPlaceholder')}
           />
         </div>
         <ExtraFields
           fields={fields}
           onChange={setFields}
-          hint="其余参数通过「添加字段」加入请求体，例如 voice、format、speed。"
+          hint={t('fields.hintSpeech')}
         />
         {fieldErrors.length > 0 && (
           <p className="text-xs text-red-600 dark:text-red-400">{fieldErrors.join('；')}</p>
         )}
         <Button onClick={synth} disabled={busy || !text.trim()}>
-          {busy ? '合成中…' : '合成'}
+          {busy ? t('speech.synthing') : t('speech.synth')}
         </Button>
         {audioURL && <audio controls src={audioURL} className="w-full" />}
       </CardContent>
@@ -882,6 +914,7 @@ function SpeechPanel({ model, onExchange }: { model: string; onExchange: (e: Exc
 // ---- embedding ----
 
 function EmbeddingPanel({ model, onExchange }: { model: string; onExchange: (e: Exchange) => void }) {
+  const { t } = useTranslation('playground')
   const [text, setText] = React.useState('')
   const [fields, setFields] = React.useState<ExtraField[]>([])
   const [fieldErrors, setFieldErrors] = React.useState<string[]>([])
@@ -889,8 +922,11 @@ function EmbeddingPanel({ model, onExchange }: { model: string; onExchange: (e: 
   const [vec, setVec] = React.useState<number[]>([])
   const [usage, setUsage] = React.useState<number | null>(null)
 
+  const collectMsg = (key: string, k: 'errReserved' | 'errNumber' | 'errJSON') =>
+    t(`fields.${k}`, { key })
+
   async function embed() {
-    const { out: extra, errors } = collect(fields, RESERVED.embedding ?? [])
+    const { out: extra, errors } = collect(fields, RESERVED.embedding ?? [], collectMsg)
     if (errors.length > 0) {
       setFieldErrors(errors)
       return
@@ -906,8 +942,8 @@ function EmbeddingPanel({ model, onExchange }: { model: string; onExchange: (e: 
       }
       const arr = res.data?.[0]?.embedding ?? []
       if (arr.length === 0) {
-        onExchange({ path: '/v1/embeddings', request: payload, response: res, note: '响应中没有向量' })
-        throw new Error('响应中没有向量')
+        onExchange({ path: '/v1/embeddings', request: payload, response: res, note: t('embedding.noVector') })
+        throw new Error(t('embedding.noVector'))
       }
       setVec(arr)
       setUsage(res.usage?.total_tokens ?? null)
@@ -926,34 +962,34 @@ function EmbeddingPanel({ model, onExchange }: { model: string; onExchange: (e: 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>向量</CardTitle>
-        <CardDescription>必填：输入文本。展示前 64 维，按幅值着色</CardDescription>
+        <CardTitle>{t('embedding.title')}</CardTitle>
+        <CardDescription>{t('embedding.desc')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-1.5">
-          <Label>输入文本</Label>
+          <Label>{t('embedding.input')}</Label>
           <Textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
             rows={2}
-            placeholder="输入需要向量化的文本"
+            placeholder={t('embedding.inputPlaceholder')}
           />
         </div>
         <ExtraFields
           fields={fields}
           onChange={setFields}
-          hint="其余参数通过「添加字段」加入请求体，例如 dimensions、encoding_format。"
+          hint={t('fields.hintEmbedding')}
         />
         {fieldErrors.length > 0 && (
           <p className="text-xs text-red-600 dark:text-red-400">{fieldErrors.join('；')}</p>
         )}
         <div className="flex items-center gap-3">
           <Button onClick={embed} disabled={busy || !text.trim()}>
-            {busy ? '计算中…' : '计算'}
+            {busy ? t('embedding.running') : t('embedding.run')}
           </Button>
           {vec.length > 0 && (
             <span className="text-xs text-muted-foreground">
-              维度 {vec.length}
+              {t('embedding.dims', { n: vec.length })}
               {usage !== null && ` · ${usage} tokens`}
             </span>
           )}
@@ -991,6 +1027,7 @@ function EmbeddingPanel({ model, onExchange }: { model: string; onExchange: (e: 
 // ---- video ----
 
 function VideoPanel({ model, onExchange }: { model: string; onExchange: (e: Exchange) => void }) {
+  const { t } = useTranslation('playground')
   const [prompt, setPrompt] = React.useState('')
   const [fields, setFields] = React.useState<ExtraField[]>([])
   const [fieldErrors, setFieldErrors] = React.useState<string[]>([])
@@ -999,6 +1036,9 @@ function VideoPanel({ model, onExchange }: { model: string; onExchange: (e: Exch
   const timer = React.useRef<ReturnType<typeof setInterval> | null>(null)
   // The create payload, shown in the preview while polling.
   const created = React.useRef<unknown>(null)
+
+  const collectMsg = (key: string, k: 'errReserved' | 'errNumber' | 'errJSON') =>
+    t(`fields.${k}`, { key })
 
   const stop = React.useCallback(() => {
     if (timer.current) clearInterval(timer.current)
@@ -1016,7 +1056,7 @@ function VideoPanel({ model, onExchange }: { model: string; onExchange: (e: Exch
         path: `/v1/videos/${id}`,
         request: created.current,
         response: res,
-        note: 'GET 轮询任务状态',
+        note: t('image.pollNote'),
       })
       if (TERMINAL.includes(res.status)) {
         stop()
@@ -1032,7 +1072,7 @@ function VideoPanel({ model, onExchange }: { model: string; onExchange: (e: Exch
   }
 
   async function create() {
-    const { out: extra, errors } = collect(fields, RESERVED.video ?? [])
+    const { out: extra, errors } = collect(fields, RESERVED.video ?? [], collectMsg)
     if (errors.length > 0) {
       setFieldErrors(errors)
       return
@@ -1055,7 +1095,7 @@ function VideoPanel({ model, onExchange }: { model: string; onExchange: (e: Exch
         setBusy(false)
         return
       }
-      if (!res.id) throw new Error('任务响应缺少 id')
+      if (!res.id) throw new Error(t('image.missingID'))
       // Poll until the task reaches a terminal status.
       timer.current = setInterval(() => void poll(res.id), 3000)
     } catch (err) {
@@ -1070,30 +1110,30 @@ function VideoPanel({ model, onExchange }: { model: string; onExchange: (e: Exch
   return (
     <Card>
       <CardHeader>
-        <CardTitle>视频生成</CardTitle>
-        <CardDescription>必填：提示词。创建异步任务，网关后台轮询状态</CardDescription>
+        <CardTitle>{t('video.title')}</CardTitle>
+        <CardDescription>{t('video.desc')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-1.5">
-          <Label>提示词</Label>
+          <Label>{t('video.prompt')}</Label>
           <Textarea
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             rows={3}
-            placeholder="描述你想生成的视频"
+            placeholder={t('video.promptPlaceholder')}
           />
         </div>
         <ExtraFields
           fields={fields}
           onChange={setFields}
-          hint="其余参数通过「添加字段」加入请求体，例如 duration、size、negative_prompt。"
+          hint={t('fields.hintVideo')}
         />
         {fieldErrors.length > 0 && (
           <p className="text-xs text-red-600 dark:text-red-400">{fieldErrors.join('；')}</p>
         )}
         <div className="flex items-center gap-3">
           <Button onClick={create} disabled={busy || !prompt.trim()}>
-            {busy ? '生成中…' : '创建任务'}
+            {busy ? t('video.creating') : t('video.create')}
           </Button>
         </div>
 
@@ -1146,13 +1186,17 @@ function VideoPanel({ model, onExchange }: { model: string; onExchange: (e: Exch
 // ---- moderation ----
 
 function ModerationPanel({ model, onExchange }: { model: string; onExchange: (e: Exchange) => void }) {
+  const { t } = useTranslation('playground')
   const [text, setText] = React.useState('')
   const [fields, setFields] = React.useState<ExtraField[]>([])
   const [fieldErrors, setFieldErrors] = React.useState<string[]>([])
   const [busy, setBusy] = React.useState(false)
 
+  const collectMsg = (key: string, k: 'errReserved' | 'errNumber' | 'errJSON') =>
+    t(`fields.${k}`, { key })
+
   async function run() {
-    const { out: extra, errors } = collect(fields, RESERVED.moderation ?? [])
+    const { out: extra, errors } = collect(fields, RESERVED.moderation ?? [], collectMsg)
     if (errors.length > 0) {
       setFieldErrors(errors)
       return
@@ -1176,28 +1220,30 @@ function ModerationPanel({ model, onExchange }: { model: string; onExchange: (e:
   return (
     <Card>
       <CardHeader>
-        <CardTitle>内容审核</CardTitle>
-        <CardDescription>必填：待审核文本。返回各分类的得分</CardDescription>
+        <CardTitle>{t('moderation.title')}</CardTitle>
+        <CardDescription>{t('moderation.desc')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-1.5">
-          <Label>待审核文本</Label>
+          <Label>{t('moderation.text')}</Label>
           <Textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
             rows={3}
-            placeholder="输入需要审核的文本"
+            placeholder={t('moderation.textPlaceholder')}
           />
         </div>
         <ExtraFields
           fields={fields}
           onChange={setFields}
-          hint="其余参数通过「添加字段」加入请求体。"
+          hint={t('fields.hintModeration')}
         />
         {fieldErrors.length > 0 && (
           <p className="text-xs text-red-600 dark:text-red-400">{fieldErrors.join('；')}</p>
         )}
-        <Button onClick={run} disabled={busy || !text.trim()}>{busy ? '检测中…' : '检测'}</Button>
+        <Button onClick={run} disabled={busy || !text.trim()}>
+          {busy ? t('moderation.checking') : t('moderation.check')}
+        </Button>
       </CardContent>
     </Card>
   )

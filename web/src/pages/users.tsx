@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Plus, Search } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
@@ -21,6 +22,7 @@ export function UsersPage() {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const { auth } = useAuth()
+  const { t } = useTranslation(['users', 'common'])
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(20)
   // `q` is what is typed; `applied` is the term actually sent to the server.
@@ -61,7 +63,7 @@ export function UsersPage() {
     },
     onError: (e, _vars, ctx) => {
       for (const [key, data] of ctx?.prev ?? []) qc.setQueryData(key, data)
-      toast.error(e instanceof ApiError ? e.message : '更新失败')
+      toast.error(e instanceof ApiError ? e.message : t('updatedFailed'))
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ['users'] }),
   })
@@ -69,7 +71,7 @@ export function UsersPage() {
   const columns: Column<User>[] = [
     {
       key: 'email',
-      header: '用户',
+      header: t('columns.user'),
       cell: (u) => (
         <div>
           <div className="font-medium">{u.email}</div>
@@ -79,43 +81,43 @@ export function UsersPage() {
     },
     {
       key: 'role',
-      header: '角色',
-      cell: (u) => <span className="text-xs">{u.role === 'admin' ? '管理员' : '用户'}</span>,
+      header: t('columns.role'),
+      cell: (u) => <span className="text-xs">{t(`common:role.${u.role}`, { defaultValue: u.role })}</span>,
     },
     {
       key: 'status',
-      header: '启用',
+      header: t('columns.enabled'),
       cell: (u) => (
         <StatusSwitch
-          subject="用户"
+          subject={t('columns.user')}
           checked={u.status === 'active'}
           pending={toggleStatus.isPending && toggleStatus.variables?.u.id === u.id}
           disabled={u.id === auth.userID}
-          disabledReason="不能停用当前登录的账户"
+          disabledReason={t('cannotDisableSelf')}
           onChange={(active) => toggleStatus.mutate({ u, active })}
         />
       ),
     },
     {
       key: 'quota',
-      header: '额度 / 已用',
+      header: t('columns.quota'),
       align: 'right',
       cell: (u) => (
         <div className="tabular-nums">
-          <div>{u.quota_micros === 0 ? '不限' : formatUsd(u.quota_micros, 2)}</div>
+          <div>{u.quota_micros === 0 ? t('common:units.unlimited') : formatUsd(u.quota_micros, 2)}</div>
           <div className="text-xs text-muted-foreground">{formatUsd(u.used_micros, 4)}</div>
         </div>
       ),
     },
     {
       key: 'keys',
-      header: '密钥',
+      header: t('columns.keys'),
       align: 'right',
       cell: (u) => <span className="tabular-nums">{u.key_count ?? 0}</span>,
     },
     {
       key: 'today',
-      header: '今日请求 / 成本',
+      header: t('columns.today'),
       align: 'right',
       cell: (u) => (
         <div className="tabular-nums">
@@ -126,12 +128,12 @@ export function UsersPage() {
     },
     {
       key: 'last',
-      header: '最后活跃',
+      header: t('columns.lastSeen'),
       cell: (u) => <span className="text-xs text-muted-foreground">{formatRelative(u.last_seen)}</span>,
     },
     {
       key: 'created',
-      header: '创建时间',
+      header: t('columns.created'),
       cell: (u) => <span className="text-xs text-muted-foreground">{formatTime(u.created_at)}</span>,
     },
   ]
@@ -139,12 +141,12 @@ export function UsersPage() {
   return (
     <div>
       <PageHeader
-        title="用户"
-        description="租户账户、额度与密钥归属"
+        title={t('title')}
+        description={t('description')}
         actions={
           <Button size="sm" onClick={() => setCreating(true)}>
             <Plus className="mr-1 h-3.5 w-3.5" />
-            新建用户
+            {t('new')}
           </Button>
         }
       />
@@ -167,24 +169,24 @@ export function UsersPage() {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) applySearch(q)
               if (e.key === 'Escape') { setQ(''); applySearch('') }
             }}
-            placeholder="搜索邮箱，回车确认"
+            placeholder={t('searchPlaceholder')}
             className="pl-8 [&::-webkit-search-cancel-button]:hidden"
           />
         </div>
         <Button variant="outline" size="sm" onClick={() => applySearch(q)}>
-          搜索
+          {t('common:action.search')}
         </Button>
         {applied && (
           <Button variant="ghost" size="sm" onClick={() => { setQ(''); applySearch('') }}>
-            清除
+            {t('common:action.clear')}
           </Button>
         )}
         <Select value={role || 'all'} onValueChange={(v) => { setRole(v === 'all' ? '' : v); setPage(1) }}>
-          <SelectTrigger className="w-36"><SelectValue placeholder="全部角色" /></SelectTrigger>
+          <SelectTrigger className="w-36"><SelectValue placeholder={t('allRoles')} /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">全部角色</SelectItem>
-            <SelectItem value="admin">管理员</SelectItem>
-            <SelectItem value="user">用户</SelectItem>
+            <SelectItem value="all">{t('allRoles')}</SelectItem>
+            <SelectItem value="admin">{t('common:role.admin')}</SelectItem>
+            <SelectItem value="user">{t('common:role.user')}</SelectItem>
           </SelectContent>
         </Select>
       </div>
@@ -193,7 +195,7 @@ export function UsersPage() {
         columns={columns}
         rows={users.data?.items ?? []}
         loading={users.isLoading}
-        empty="还没有用户"
+        empty={t('empty')}
         rowKey={(u) => u.id}
         onRowClick={(u) => navigate(`/users/${u.id}`)}
         page={page}
@@ -224,6 +226,7 @@ export function UsersPage() {
 }
 
 function CreateUserDialog({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  const { t } = useTranslation(['users', 'common'])
   const [email, setEmail] = React.useState('')
   const [password, setPassword] = React.useState('')
   const [role, setRole] = React.useState('user')
@@ -237,32 +240,32 @@ function CreateUserDialog({ onClose, onCreated }: { onClose: () => void; onCreat
         quota_micros: usdToMicros(quota), rpm_limit: rpm,
       }),
     onSuccess: () => {
-      toast.success('用户已创建')
+      toast.success(t('created'))
       onCreated()
     },
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : '创建失败'),
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : t('createFailed')),
   })
 
   return (
     <Dialog
       open
       onClose={onClose}
-      title="新建用户"
+      title={t('createTitle')}
       footer={
         <>
-          <Button variant="outline" onClick={onClose}>取消</Button>
+          <Button variant="outline" onClick={onClose}>{t('common:action.cancel')}</Button>
           <Button
             onClick={() => create.mutate()}
             disabled={!email.trim() || !password || create.isPending}
           >
-            创建
+            {t('common:action.create')}
           </Button>
         </>
       }
     >
       <div className="space-y-3">
         <div className="space-y-1.5">
-          <Label>邮箱</Label>
+          <Label>{t('form.email')}</Label>
           <Input
             name="create-user-email"
             autoComplete="off"
@@ -272,7 +275,7 @@ function CreateUserDialog({ onClose, onCreated }: { onClose: () => void; onCreat
           />
         </div>
         <div className="space-y-1.5">
-          <Label>密码</Label>
+          <Label>{t('form.password')}</Label>
           <Input
             type="password"
             name="create-user-password"
@@ -286,21 +289,21 @@ function CreateUserDialog({ onClose, onCreated }: { onClose: () => void; onCreat
         </div>
         <div className="grid grid-cols-3 gap-3">
           <div className="space-y-1.5">
-            <Label>角色</Label>
+            <Label>{t('form.role')}</Label>
             <Select value={role} onValueChange={setRole}>
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="user">用户</SelectItem>
-                <SelectItem value="admin">管理员</SelectItem>
+                <SelectItem value="user">{t('common:role.user')}</SelectItem>
+                <SelectItem value="admin">{t('common:role.admin')}</SelectItem>
               </SelectContent>
             </Select>
           </div>
           <div className="space-y-1.5">
-            <Label>额度（USD）</Label>
+            <Label>{t('form.quota')}</Label>
             <Input type="number" value={quota} onChange={(e) => setQuota(Number(e.target.value))} />
           </div>
           <div className="space-y-1.5">
-            <Label>RPM</Label>
+            <Label>{t('form.rpm')}</Label>
             <Input type="number" value={rpm} onChange={(e) => setRPM(Number(e.target.value))} />
           </div>
         </div>

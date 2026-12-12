@@ -4,7 +4,7 @@ import { request, qs } from './api'
 import type {
   ApiKey, AuditDetail, AuditEntry, Breaker, FXRate, IssuedKey, LoginResponse,
   ModelView, Overview, Page, PlaygroundModel, Plugin, PluginModel, Profile, Provider, ProviderKey,
-  RequestDetail, RequestRow, Settings, User, UserDetail,
+  PublicInfo, RequestDetail, RequestRow, Settings, User, UserDetail,
 } from '../types/api'
 
 export const api = {
@@ -12,6 +12,9 @@ export const api = {
   login: (email: string, password: string) =>
     request<LoginResponse>('POST', '/api/login', { email, password }),
   logout: () => request<{ ok: string }>('POST', '/api/logout'),
+
+  // public landing facts (no session required)
+  publicInfo: () => request<PublicInfo>('GET', '/api/public/info'),
 
   // own account
   profile: () => request<Profile>('GET', '/api/profile'),

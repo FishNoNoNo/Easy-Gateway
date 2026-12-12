@@ -1,0 +1,101 @@
+{
+  "title": "游乐场",
+  "description": "直接调用网关的全部模态接口，结果不计入生产统计之外的用途",
+  "noModelsOfKind": "没有该类型的模型",
+  "empty": "没有可用的「{{kind}}」模型。",
+  "emptyHint": "请先在「供应商」页面加载包含该模态模型的适配器。",
+  "selectModel": "选择模型",
+  "preview": {
+    "title": "JSON 预览",
+    "desc": "展示本次请求体与响应原文",
+    "waiting": "（等待响应）",
+    "error": "出错",
+    "requesting": "请求中",
+    "empty": "发送一次请求后，这里会显示请求和响应的 JSON",
+    "response": "响应"
+  },
+  "fields": {
+    "title": "附加字段",
+    "add": "添加字段",
+    "hintDefault": "表单只包含必填项。其余参数通过「添加字段」加入请求体，例如 temperature、size、negative_prompt。",
+    "hintChat": "其余参数通过「添加字段」加入请求体，例如 temperature、max_tokens、top_p。",
+    "hintImage": "其余参数通过「添加字段」加入请求体，例如 size、n、negative_prompt、quality。",
+    "hintSpeech": "其余参数通过「添加字段」加入请求体，例如 voice、format、speed。",
+    "hintEmbedding": "其余参数通过「添加字段」加入请求体，例如 dimensions、encoding_format。",
+    "hintVideo": "其余参数通过「添加字段」加入请求体，例如 duration、size、negative_prompt。",
+    "hintModeration": "其余参数通过「添加字段」加入请求体。",
+    "keyPlaceholder": "字段名",
+    "numberPlaceholder": "数字",
+    "valuePlaceholder": "值",
+    "jsonPlaceholder": "例如 {\"a\":1} 或 [1,2]",
+    "removeAria": "删除字段 {{key}}",
+    "type": {
+      "string": "字符串",
+      "number": "数字",
+      "boolean": "布尔",
+      "json": "JSON"
+    },
+    "errReserved": "「{{key}}」由表单必填项提供，无需重复添加",
+    "errNumber": "「{{key}}」需要一个数字",
+    "errJSON": "「{{key}}」不是合法 JSON",
+    "fieldRequired": "必填"
+  },
+  "chat": {
+    "title": "对话",
+    "desc": "必填：消息内容",
+    "stream": "流式",
+    "placeholder": "发送一条消息开始",
+    "inputPlaceholder": "输入消息，Enter 发送 / Shift+Enter 换行",
+    "emptyResponse": "(空响应)",
+    "noteStream": "SSE 流式，已合并为完整文本"
+  },
+  "image": {
+    "title": "图片生成",
+    "desc": "必填：提示词。异步模型返回任务，完成后结果在 result 里",
+    "prompt": "提示词",
+    "promptPlaceholder": "描述你想生成的图片",
+    "generate": "生成",
+    "generating": "生成中…",
+    "resultAlt": "生成结果 {{n}}",
+    "missingID": "任务响应缺少 id",
+    "pollNote": "GET 轮询任务状态",
+    "createNote": "创建任务"
+  },
+  "speech": {
+    "title": "语音合成",
+    "desc": "必填：文本。返回二进制音频",
+    "text": "文本",
+    "textPlaceholder": "输入要合成的文本",
+    "synth": "合成",
+    "synthing": "合成中…",
+    "failed": "语音合成失败 ({{status}})",
+    "note": "二进制音频，以下为响应头摘要"
+  },
+  "embedding": {
+    "title": "向量",
+    "desc": "必填：输入文本。展示前 64 维，按幅值着色",
+    "input": "输入文本",
+    "inputPlaceholder": "输入需要向量化的文本",
+    "run": "计算",
+    "running": "计算中…",
+    "noVector": "响应中没有向量",
+    "dims": "维度 {{n}}"
+  },
+  "video": {
+    "title": "视频生成",
+    "desc": "必填：提示词。创建异步任务，网关后台轮询状态",
+    "prompt": "提示词",
+    "promptPlaceholder": "描述你想生成的视频",
+    "create": "创建任务",
+    "creating": "生成中…"
+  },
+  "moderation": {
+    "title": "内容审核",
+    "desc": "必填：待审核文本。返回各分类的得分",
+    "text": "待审核文本",
+    "textPlaceholder": "输入需要审核的文本",
+    "check": "检测",
+    "checking": "检测中…"
+  },
+  "streamFailed": "流式请求失败 ({{status}})"
+}

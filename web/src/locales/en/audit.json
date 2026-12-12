@@ -1,0 +1,11 @@
+{
+  "title": "Audit log",
+  "description": "Administrative write operations",
+  "empty": "No operations recorded",
+  "time": "Time",
+  "actor": "Actor",
+  "action": "Action",
+  "target": "Target",
+  "detailTitle": "Audit #{{id}}",
+  "detail": "Detail"
+}

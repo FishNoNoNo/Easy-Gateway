@@ -1,0 +1,75 @@
+{
+  "brandSubtitle": "AI application substrate",
+  "hero": {
+    "title": "One API gateway",
+    "titleAccent": "for every AI model",
+    "subtitle": "Reach a large catalogue of models through one standard interface. Ship AI applications, manage model assets, and stay connected.",
+    "getStarted": "Open dashboard",
+    "docs": "Docs",
+    "badgeApi": "OpenAI compatible",
+    "clientsLabel": "Works with your clients",
+    "clientsHint": "One-click setup, compatible with mainstream multi-protocol clients"
+  },
+  "stats": {
+    "providers": "Upstream providers",
+    "models": "Callable models",
+    "kinds": "Modalities",
+    "uptime": "Uptime"
+  },
+  "features": {
+    "title": "Built for developers",
+    "titleAccent": "designed for scale",
+    "singleBinary": {
+      "title": "Single binary",
+      "desc": "Go plus a pure-Go JS engine, cross-compiled with CGO_ENABLED=0. One binary or one container."
+    },
+    "secure": {
+      "title": "Secure by default",
+      "desc": "HttpOnly sessions, CSRF protection, IP allow lists, encrypted and hashed secrets."
+    },
+    "fileAsPlugin": {
+      "title": "A file is a plugin",
+      "desc": "Drop a .js into providers/ to add a provider. Hot-reloaded on change, no restart."
+    },
+    "allModality": {
+      "title": "All modalities",
+      "desc": "Chat, embedding, image, speech, video and more under one router, one billing path."
+    },
+    "routing": {
+      "title": "Routing and key pools",
+      "desc": "Aliases, weights, priorities, multi-endpoint failover, key cooldowns and leases."
+    },
+    "observability": {
+      "title": "Billing and telemetry",
+      "desc": "Price snapshots, micro-USD integers, CNY FX, Prometheus metrics and request logs."
+    }
+  },
+  "endpoints": {
+    "title": "One endpoint, every modality",
+    "desc": "Only the standard surface is exposed; upstream differences stay inside the gateway.",
+    "copyBaseUrl": "Copy base URL",
+    "copyBaseUrlHint": "Derived from the address you are viewing now",
+    "copied": "Base URL copied"
+  },
+  "start": {
+    "title": "Start in three steps",
+    "step1": {
+      "title": "Issue a key",
+      "desc": "Create an API key for your account in the dashboard; the secret is shown once."
+    },
+    "step2": {
+      "title": "Point at the gateway",
+      "desc": "Set your client's base URL to the address above and paste the key."
+    },
+    "step3": {
+      "title": "Send a request",
+      "desc": "Keep using the OpenAI-compatible SDK; no request shape changes."
+    }
+  },
+  "footer": {
+    "docs": "Docs",
+    "github": "Source",
+    "signIn": "Admin console",
+    "builtWith": "Built with Go + React"
+  }
+}

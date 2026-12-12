@@ -1,0 +1,12 @@
+{
+  "subtitle": "Sign in to the console",
+  "email": "Email",
+  "emailPlaceholder": "Enter your email",
+  "password": "Password",
+  "passwordPlaceholder": "Enter your password",
+  "remember": "Remember email and password",
+  "submit": "Sign in",
+  "submitting": "Signing in…",
+  "failed": "Sign-in failed",
+  "footnote": "The first-run admin password is printed to the server's stderr; reset it with egw --reset-admin. With \"Remember email and password\" checked, credentials are stored only in this browser."
+}

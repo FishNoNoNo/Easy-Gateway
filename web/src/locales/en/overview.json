@@ -1,0 +1,79 @@
+{
+  "title": "Overview",
+  "description": "Usage, cost and health",
+  "range": {
+    "24h": "24 hours",
+    "7d": "7 days",
+    "30d": "30 days"
+  },
+  "byHour": "Hourly buckets",
+  "byDay": "Daily buckets",
+  "cards": {
+    "requests": "Requests",
+    "requestsHint": "{{failed}} failed · {{pending}} pending",
+    "successRate": "Success rate",
+    "successHint": "Avg {{avg}} · max {{max}}",
+    "throughput": "Throughput",
+    "throughputHint": "{{rps}} req/s average",
+    "cost": "Cost",
+    "costHint": "{{per1k}} per 1k requests",
+    "tokens": "Token usage",
+    "tokensHint": "{{input}} in / {{output}} out",
+    "cache": "Cache hit rate",
+    "cacheHint": "{{cached}} cached of {{input}} input",
+    "latency": "First token / latency",
+    "latencyHint": "TTFB {{ttfb}} · latency {{avg}}",
+    "retry": "Retry rate",
+    "retryHint": "{{retried}} requests, {{attempts}} attempts"
+  },
+  "charts": {
+    "trend": "Request trend",
+    "trendDesc": "Requests, failures, cost and latency",
+    "seriesRequests": "Requests",
+    "seriesErrors": "Failures",
+    "seriesCost": "Cost (USD)",
+    "seriesLatency": "Avg latency (ms)",
+    "models": "Model mix",
+    "modelsDesc": "By request count",
+    "kinds": "Modality mix",
+    "kindsDesc": "By call type",
+    "latency": "Latency spread",
+    "latencyDesc": "Requests per latency band",
+    "providers": "Provider traffic",
+    "providersDesc": "Requests and error rate",
+    "errors": "Where errors start",
+    "errorsDesc": "By error scope"
+  },
+  "tables": {
+    "topModels": "Model usage",
+    "topModelsDesc": "Requests, tokens and average latency",
+    "failures": "Top failures",
+    "failuresDesc": "Grouped by model and provider",
+    "users": "Top tenants",
+    "usersDesc": "Accounts by request count",
+    "breakers": "Endpoint breakers",
+    "breakersDesc": "In-process state, reset on restart",
+    "noFailures": "No failures",
+    "allClosed": "All endpoints are closed"
+  },
+  "columns": {
+    "model": "Model",
+    "provider": "Provider",
+    "requests": "Requests",
+    "errors": "Errors",
+    "cost": "Cost",
+    "tokens": "In / out",
+    "latency": "Avg latency",
+    "user": "User",
+    "share": "Share",
+    "state": "State",
+    "errorCode": "Error code"
+  },
+  "scope": {
+    "client": "Client",
+    "upstream": "Upstream",
+    "provider": "Provider",
+    "gateway": "Gateway",
+    "unknown": "Unknown"
+  }
+}
