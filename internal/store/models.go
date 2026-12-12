@@ -256,7 +256,7 @@ type Request struct {
 	CachedTokens     int64           `gorm:"not null;default:0" json:"cached_tokens"`
 	CacheWriteTokens int64           `gorm:"not null;default:0" json:"cache_write_tokens"`
 	Images           int64           `gorm:"not null;default:0" json:"images"`
-	Duration          float64         `gorm:"not null;default:0" json:"duration"`
+	Duration         float64         `gorm:"not null;default:0" json:"duration"`
 	Chars            int64           `gorm:"not null;default:0" json:"chars"`
 	Units            json.RawMessage `gorm:"column:units_json;type:text;serializer:json" json:"units_json,omitempty"`
 	UsageEstimated   bool            `gorm:"not null;default:false" json:"usage_estimated"`
@@ -268,8 +268,12 @@ type Request struct {
 	ErrorScope       string          `gorm:"size:16" json:"error_scope,omitempty"`
 	ErrorCode        string          `gorm:"size:64" json:"error_code,omitempty"`
 	ErrorMsg         string          `gorm:"type:text" json:"error_msg,omitempty"`
-	PriceSnapshot    json.RawMessage `gorm:"column:price_snapshot;type:text;serializer:json" json:"price_snapshot,omitempty"`
-	FinishedAt       *time.Time      `json:"finished_at,omitempty"`
+	// ErrorBody is the upstream response body exactly as it arrived, stored
+	// without parsing when the attempt failed. It is what the upstream said,
+	// not the gateway's summary of it.
+	ErrorBody     string          `gorm:"type:text" json:"error_body,omitempty"`
+	PriceSnapshot json.RawMessage `gorm:"column:price_snapshot;type:text;serializer:json" json:"price_snapshot,omitempty"`
+	FinishedAt    *time.Time      `json:"finished_at,omitempty"`
 }
 
 func (Request) TableName() string { return "requests" }
@@ -293,7 +297,7 @@ type AsyncJob struct {
 	JobID         string          `gorm:"size:255;not null" json:"job_id"`
 	Status        string          `gorm:"index;size:16;not null;default:queued" json:"status"`
 	Progress      int             `gorm:"not null;default:0" json:"progress"`
-	Duration       float64         `gorm:"not null;default:0" json:"duration"`
+	Duration      float64         `gorm:"not null;default:0" json:"duration"`
 	Size          string          `gorm:"size:32" json:"size"`
 	Result        json.RawMessage `gorm:"column:result_json;type:text;serializer:json" json:"result_json"`
 	Error         json.RawMessage `gorm:"column:error_json;type:text;serializer:json" json:"error_json"`

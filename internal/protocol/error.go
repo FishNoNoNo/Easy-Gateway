@@ -3,6 +3,8 @@ package protocol
 import (
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 )
 
 // ErrorClass is the classified cause of a failure. It drives retry behaviour
@@ -58,6 +60,35 @@ type UpstreamError struct {
 	Body    any
 }
 
+// MaxRecordedBody caps how much of an upstream body a request record keeps.
+// Error bodies are small in practice; the cap exists only so a misbehaving
+// upstream cannot write an unbounded row.
+const MaxRecordedBody = 64 << 10
+
+// RecordBody returns an upstream body in the form a request record stores it:
+// the exact bytes, cut at MaxRecordedBody. It never parses or reshapes them, so
+// a body the gateway could not interpret is still readable in the record.
+//
+// The cut is at MaxRecordedBody bytes and may split a multi-byte rune, so the
+// result is made valid UTF-8: a text column (Postgres TEXT among them) rejects
+// invalid bytes outright, and a gzipped or mislabeled error body must leave a
+// trace rather than fail the write that records the failure. A JSON or HTML
+// error body is unaffected.
+func RecordBody(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if len(raw) > MaxRecordedBody {
+		raw = raw[:MaxRecordedBody]
+	}
+	if utf8.Valid(raw) {
+		return string(raw)
+	}
+	// Invalid UTF-8 reaches here only for a binary or mislabeled body; a text
+	// column rejects it outright, so it is made storable rather than dropped.
+	return strings.ToValidUTF8(string(raw), "�")
+}
+
 // GatewayError is the error type that crosses toward the HTTP layer.
 type GatewayError struct {
 	Class      ErrorClass
@@ -67,6 +98,10 @@ type GatewayError struct {
 	HTTPStatus int
 	Retriable  bool
 	Upstream   *UpstreamError
+	// RawBody is the upstream response body exactly as it arrived. It is kept
+	// for the request record only: it never reaches a client, and nothing in the
+	// gateway parses it.
+	RawBody []byte
 }
 
 func (e *GatewayError) Error() string {
@@ -95,6 +130,9 @@ func (e *GatewayError) WithStatus(s int) *GatewayError { e.HTTPStatus = s; retur
 
 // WithUpstream attaches the raw upstream error.
 func (e *GatewayError) WithUpstream(u *UpstreamError) *GatewayError { e.Upstream = u; return e }
+
+// WithRawBody attaches the upstream response body verbatim, for the record.
+func (e *GatewayError) WithRawBody(b []byte) *GatewayError { e.RawBody = b; return e }
 
 // WithRetriable overrides the default retriable flag.
 func (e *GatewayError) WithRetriable(r bool) *GatewayError { e.Retriable = r; return e }

@@ -358,7 +358,7 @@ func (s *Store) UpdateRequest(ctx context.Context, r *Request) error {
 			"output_tokens", "cached_tokens", "cache_write_tokens", "images", "duration",
 			"chars", "units_json", "usage_estimated", "cost_micros", "currency", "fx_rate",
 			"pricing_fx_rate", "billing_state", "error_scope", "error_code", "error_msg",
-			"price_snapshot", "finished_at").
+			"error_body", "price_snapshot", "finished_at").
 		Updates(r)
 	if res.Error != nil {
 		return res.Error

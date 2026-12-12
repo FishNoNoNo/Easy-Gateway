@@ -270,6 +270,16 @@ function RequestDetailDialog({ id, onClose }: { id: number; onClose: () => void 
               <div className="mt-1 whitespace-pre-wrap text-xs">{d.error_msg}</div>
             </div>
           )}
+          {d.error_body && (
+            <div className="mt-4">
+              <div className="mb-1 text-xs font-medium text-muted-foreground">
+                上游原始响应体
+              </div>
+              <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-[11px]">
+                {d.error_body}
+              </pre>
+            </div>
+          )}
           {d.price_snapshot != null && (
             <JsonBlock title="价格快照" value={d.price_snapshot} />
           )}

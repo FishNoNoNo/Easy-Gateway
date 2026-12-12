@@ -2,8 +2,8 @@ package jobrunner
 
 import (
 	"context"
-	"errors"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/easy-gateway/easy-gateway/internal/billing"
@@ -266,6 +266,14 @@ func (r *Runner) finishRequest(ctx context.Context, job *store.AsyncJob, actual 
 	rec.HTTPStatus = 200
 	rec.CostMicros = actual
 	rec.BillingState = "settled"
+	// A task has no synchronous call to time, so latency is the row's whole
+	// life: creation to settlement. Without this the column keeps its zero
+	// default and the request list shows every task as 0ms.
+	latency := now.Sub(rec.CreatedAt.UTC()).Milliseconds()
+	if latency < 0 {
+		latency = 0
+	}
+	rec.LatencyMs = int(latency)
 	if quoteFXRate > 0 {
 		rec.PricingFXRate = &quoteFXRate
 	}
@@ -277,10 +285,12 @@ func (r *Runner) finishRequest(ctx context.Context, job *store.AsyncJob, actual 
 		var e struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
+			Body    string `json:"body"`
 		}
 		_ = json.Unmarshal(job.Error, &e)
 		rec.ErrorCode = e.Code
 		rec.ErrorMsg = e.Message
+		rec.ErrorBody = e.Body
 		rec.ErrorScope = string(protocol.ScopeUpstream)
 	}
 	if err := r.cfg.Store.UpdateRequest(ctx, rec); err != nil {

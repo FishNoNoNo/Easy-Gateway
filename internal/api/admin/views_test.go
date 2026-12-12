@@ -38,11 +38,12 @@ func TestJSONColumnsMarshalAsDocument(t *testing.T) {
 }
 
 // TestRequestListViewOmitsHeavyColumns guards the list projection: a table row
-// must not carry the price snapshot.
+// must not carry the price snapshot or the recorded upstream body.
 func TestRequestListViewOmitsHeavyColumns(t *testing.T) {
 	rec := &store.Request{
-		ID: 1, PublicModel: "m", Status: "success",
+		ID: 1, PublicModel: "m", Status: "error",
 		PriceSnapshot: json.RawMessage(`{"a":1}`), Units: json.RawMessage(`{"b":2}`),
+		ErrorBody: `<html>502</html>`,
 	}
 	rowJSON, err := json.Marshal(newRequestRow(rec))
 	if err != nil {
@@ -50,6 +51,9 @@ func TestRequestListViewOmitsHeavyColumns(t *testing.T) {
 	}
 	if strings.Contains(string(rowJSON), "price_snapshot") || strings.Contains(string(rowJSON), "units_json") {
 		t.Fatalf("list row must not carry heavy JSON columns: %s", rowJSON)
+	}
+	if strings.Contains(string(rowJSON), "error_body") {
+		t.Fatalf("list row must not carry the upstream body: %s", rowJSON)
 	}
 }
 

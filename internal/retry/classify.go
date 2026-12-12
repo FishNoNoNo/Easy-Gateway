@@ -64,16 +64,23 @@ type Decision struct {
 
 // Classify maps an HTTP status, a transport error and an optional onError
 // mapping to a GatewayError and an action. onError wins over the status table.
-func Classify(status int, header http.Header, body any, transportErr error, mapping *HookMapping) Decision {
+//
+// raw is the upstream body as it arrived. It is not parsed here; it rides on
+// the error so the caller can store exactly what the upstream said, whether or
+// not this classifier understood the shape.
+func Classify(status int, header http.Header, body any, raw []byte, transportErr error, mapping *HookMapping) Decision {
 	if mapping != nil {
 		if d, ok := fromMapping(status, header, body, transportErr, mapping); ok {
+			d.Err.RawBody = raw
 			return d
 		}
 	}
 	if transportErr != nil {
 		return fromTransport(transportErr)
 	}
-	return fromStatus(status, header, body)
+	d := fromStatus(status, header, body)
+	d.Err.RawBody = raw
+	return d
 }
 
 func fromMapping(status int, header http.Header, body any, transportErr error, m *HookMapping) (Decision, bool) {

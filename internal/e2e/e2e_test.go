@@ -425,8 +425,75 @@ func TestEndToEndUpstreamErrorIsRecorded(t *testing.T) {
 	if rows[0].Status != "error" || rows[0].ErrorCode == "" {
 		t.Fatalf("error not recorded: %+v", rows[0])
 	}
+	// The upstream body is kept verbatim, not just the extracted message.
+	if rows[0].ErrorBody != `{"error":{"message":"bad request"}}` {
+		t.Fatalf("error_body = %q", rows[0].ErrorBody)
+	}
 	if h.usedMicros(t) != 0 {
 		t.Fatalf("failed request must not charge: %d", h.usedMicros(t))
+	}
+}
+
+// TestEndToEndUnparseableUpstreamErrorKeepsBody: a shape the gateway cannot read
+// still lands in the record byte for byte, and the client still gets an
+// envelope rather than the upstream's page.
+func TestEndToEndUnparseableUpstreamErrorKeepsBody(t *testing.T) {
+	const page = `<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>`
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(502)
+		_, _ = w.Write([]byte(page))
+	}))
+	defer up.Close()
+
+	h := newHarness(t, map[string]string{"z": zeroJSAdapter}, up.URL)
+	resp, body := h.post(t, "/v1/chat/completions", `{"model":"chat-z","messages":[]}`)
+	if resp.StatusCode != 502 {
+		t.Fatalf("status %d %s", resp.StatusCode, body)
+	}
+	if strings.Contains(string(body), "nginx") {
+		t.Fatalf("upstream body leaked to the client: %s", body)
+	}
+	rows := h.requestRows(t)
+	if len(rows) != 1 {
+		t.Fatalf("rows %d", len(rows))
+	}
+	if rows[0].ErrorBody != page {
+		t.Fatalf("error_body = %q, want the raw upstream page", rows[0].ErrorBody)
+	}
+	if rows[0].ErrorMsg != "" {
+		t.Fatalf("an unparseable body must not invent a message: %q", rows[0].ErrorMsg)
+	}
+}
+
+// TestEndToEndBusinessErrorKeepsBody: a 200 whose body is a business failure is
+// recorded with its body too; the message alone loses whatever else it carried.
+func TestEndToEndBusinessErrorKeepsBody(t *testing.T) {
+	const answer = `{"code":40001,"msg":"content rejected","request_id":"r-9"}`
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer up.Close()
+
+	src := `defineProvider({
+	  apiVersion: 1, id: 'z', name: 'Z', baseUrl: '{{UPSTREAM}}',
+	  auth: { type: 'bearer' },
+	  models: [{ id: 'chat-z', kind: 'chat',
+	    endpoints: [{ format: 'openai', path: '/v1/chat/completions' }],
+	    pricing: { perRequest: 1 },
+	    businessError: { codePath: 'code', messagePath: 'msg', okValues: [0] } }]
+	})`
+	h := newHarness(t, map[string]string{"z": src}, up.URL)
+	resp, body := h.post(t, "/v1/chat/completions", `{"model":"chat-z","messages":[]}`)
+	if resp.StatusCode != 502 {
+		t.Fatalf("status %d %s", resp.StatusCode, body)
+	}
+	rows := h.requestRows(t)
+	if len(rows) != 1 || rows[0].ErrorCode != "business_error" {
+		t.Fatalf("rows %+v", rows)
+	}
+	if rows[0].ErrorBody != answer {
+		t.Fatalf("error_body = %q", rows[0].ErrorBody)
 	}
 }
 

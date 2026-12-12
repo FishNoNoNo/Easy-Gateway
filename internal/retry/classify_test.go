@@ -28,7 +28,7 @@ func TestClassifyStatus(t *testing.T) {
 		{408, protocol.ClassNetwork, ActionNextEndpoint},
 	}
 	for _, c := range cases {
-		d := Classify(c.status, http.Header{}, "", nil, nil)
+		d := Classify(c.status, http.Header{}, "", nil, nil, nil)
 		if d.Err.Class != c.class {
 			t.Errorf("status %d: class %s want %s", c.status, d.Err.Class, c.class)
 		}
@@ -39,11 +39,11 @@ func TestClassifyStatus(t *testing.T) {
 }
 
 func TestClassifyTransport(t *testing.T) {
-	d := Classify(0, nil, nil, context.DeadlineExceeded, nil)
+	d := Classify(0, nil, nil, nil, context.DeadlineExceeded, nil)
 	if d.Err.Class != protocol.ClassNetwork && d.Err.Class != protocol.ClassTimeout {
 		t.Fatalf("unexpected class %s", d.Err.Class)
 	}
-	d = Classify(0, nil, nil, context.Canceled, nil)
+	d = Classify(0, nil, nil, nil, context.Canceled, nil)
 	if d.Err.Class != protocol.ClassClient {
 		t.Fatalf("canceled should be client, got %s", d.Err.Class)
 	}
@@ -51,7 +51,7 @@ func TestClassifyTransport(t *testing.T) {
 
 func TestClassifyHookMappingWins(t *testing.T) {
 	retriable := false
-	d := Classify(500, http.Header{}, "", nil, &HookMapping{
+	d := Classify(500, http.Header{}, "", nil, nil, &HookMapping{
 		Class: "content", Code: "content_policy", Retriable: &retriable, Scope: "client",
 	})
 	if d.Err.Class != protocol.ClassContent || d.Action != ActionReturn {
@@ -59,10 +59,32 @@ func TestClassifyHookMappingWins(t *testing.T) {
 	}
 }
 
+// TestClassifyKeepsRawBody: the body a classifier could not read is still on
+// the error, so a record can show exactly what the upstream returned.
+func TestClassifyKeepsRawBody(t *testing.T) {
+	raw := []byte(`<html><body>502 Bad Gateway</body></html>`)
+	d := Classify(502, http.Header{}, "", raw, nil, nil)
+	if string(d.Err.RawBody) != string(raw) {
+		t.Fatalf("raw body lost: %q", d.Err.RawBody)
+	}
+	if d.Err.Message != "" {
+		t.Fatalf("a non-JSON body must not yield a message: %q", d.Err.Message)
+	}
+
+	// The hook mapping path keeps it too.
+	retriable := true
+	d = Classify(400, http.Header{}, map[string]any{"x": 1}, raw, nil, &HookMapping{
+		Class: "content", Code: "content_policy", Retriable: &retriable,
+	})
+	if string(d.Err.RawBody) != string(raw) {
+		t.Fatalf("raw body lost on hook mapping: %q", d.Err.RawBody)
+	}
+}
+
 func TestRetryAfterParsed(t *testing.T) {
 	h := http.Header{}
 	h.Set("Retry-After", "7")
-	d := Classify(429, h, "", nil, nil)
+	d := Classify(429, h, "", nil, nil, nil)
 	if d.Delay != 7*time.Second {
 		t.Fatalf("delay %v", d.Delay)
 	}

@@ -52,7 +52,7 @@ func (r *Runner) runCreate(ctx context.Context, lp *provider.LoadedProvider, spe
 	snap := decodeJobSnapshot(job)
 	if snap == nil {
 		r.terminate(ctx, job, protocol.JobFailed, "task_missing_request",
-			"the task row carries no stored request")
+			"the task row carries no stored request", nil)
 		return
 	}
 	ep := endpointFor(snap.Endpoint, model)
@@ -67,7 +67,7 @@ func (r *Runner) runCreate(ctx context.Context, lp *provider.LoadedProvider, spe
 		// The create request may already have been accepted upstream. Retrying
 		// could create (and bill) a second task, so a failed create ends the
 		// task instead of being requeued.
-		r.terminate(ctx, job, protocol.JobFailed, ge.Code, ge.Message)
+		r.terminate(ctx, job, protocol.JobFailed, ge.Code, ge.Message, ge.RawBody)
 		return
 	}
 	out := res.Async
@@ -133,7 +133,7 @@ func (r *Runner) runCreate(ctx context.Context, lp *provider.LoadedProvider, spe
 	default:
 		// The model declared asyncJob but the answer carried no task id.
 		r.terminate(ctx, job, protocol.JobFailed, "upstream_no_job_id",
-			"create response did not contain a task id")
+			"create response did not contain a task id", nil)
 	}
 }
 
@@ -261,7 +261,7 @@ func (r *Runner) invoke(ctx context.Context, spec *provider.Spec, call *callSpec
 
 	resp, err := r.cfg.HTTP.Do(req)
 	if err != nil {
-		e := retry.Classify(0, nil, nil, err, nil).Err
+		e := retry.Classify(0, nil, nil, nil, err, nil).Err
 		if upCtx.Err() == context.DeadlineExceeded {
 			e = protocol.NewError(protocol.ClassTimeout, "upstream_timeout",
 				"upstream did not answer within its declared budget")
@@ -271,7 +271,14 @@ func (r *Runner) invoke(ctx context.Context, spec *provider.Spec, call *callSpec
 	defer resp.Body.Close()
 	body := readAll(resp.Body)
 	if resp.StatusCode/100 != 2 {
-		return nil, retry.Classify(resp.StatusCode, resp.Header, string(body), nil, nil).Err
+		// The body is parsed for the message only; the raw bytes travel with the
+		// error so the task's request record can show exactly what the upstream
+		// answered.
+		var parsed any
+		if json.Unmarshal(body, &parsed) != nil {
+			parsed = string(body)
+		}
+		return nil, retry.Classify(resp.StatusCode, resp.Header, parsed, body, nil, nil).Err
 	}
 	var parsed any
 	_ = json.Unmarshal(body, &parsed)
@@ -366,7 +373,7 @@ func (r *Runner) handleUpstreamFailure(ctx context.Context, job *store.AsyncJob,
 		r.requeue(ctx, job, r.nextInterval(job, spec))
 		return
 	}
-	r.terminate(ctx, job, protocol.JobFailed, ge.Code, ge.Message)
+	r.terminate(ctx, job, protocol.JobFailed, ge.Code, ge.Message, ge.RawBody)
 }
 
 // taskResultURLs reads an artifact list out of a task-shaped response.

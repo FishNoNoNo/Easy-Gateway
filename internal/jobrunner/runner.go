@@ -130,13 +130,13 @@ func (r *Runner) pollOne(parent context.Context, job *store.AsyncJob) {
 
 	lp, ok := r.cfg.Registry.Get(job.PluginID)
 	if !ok {
-		r.terminate(ctx, job, protocol.JobFailed, "provider_gone", "provider no longer loaded")
+		r.terminate(ctx, job, protocol.JobFailed, "provider_gone", "provider no longer loaded", nil)
 		return
 	}
 	spec := r.jobSpec(ctx, lp, job)
 	model, found := findModel(spec, job.ModelID)
 	if !found {
-		r.terminate(ctx, job, protocol.JobFailed, "model_gone", "model no longer declared")
+		r.terminate(ctx, job, protocol.JobFailed, "model_gone", "model no longer declared", nil)
 		return
 	}
 
@@ -144,7 +144,7 @@ func (r *Runner) pollOne(parent context.Context, job *store.AsyncJob) {
 	// than polled forever.
 	if d := asyncTimeout(spec, model); d > 0 && time.Since(job.CreatedAt) > d {
 		r.terminate(ctx, job, protocol.JobExpired, "task_timeout",
-			"task exceeded its declared timeout")
+			"task exceeded its declared timeout", nil)
 		return
 	}
 
@@ -171,9 +171,14 @@ func (r *Runner) pollOne(parent context.Context, job *store.AsyncJob) {
 	r.runPoll(ctx, lp, spec, model, job, key)
 }
 
-func (r *Runner) terminate(ctx context.Context, job *store.AsyncJob, status protocol.JobStatus, code, msg string) {
+// terminate ends a task with an error. raw is the upstream body exactly as it
+// arrived (nil when there was no upstream answer); it is carried on the job so
+// the request record can keep it, and is never rendered to a client.
+func (r *Runner) terminate(ctx context.Context, job *store.AsyncJob, status protocol.JobStatus, code, msg string, raw []byte) {
 	job.Status = string(status)
-	job.Error, _ = json.Marshal(map[string]string{"code": code, "message": msg})
+	job.Error, _ = json.Marshal(map[string]string{
+		"code": code, "message": msg, "body": protocol.RecordBody(raw),
+	})
 	r.settleTerminal(ctx, job, nil, provider.ModelSpec{}, nil)
 }
 
@@ -287,9 +292,9 @@ func (r *Runner) providerSpec(ctx context.Context, lp *provider.LoadedProvider, 
 // jobSpec resolves the spec a task dials through. It is providerSpec pinned to
 // the base URL recorded when the task was created.
 //
-// A task sticks to the host it started on. Moving it mid-flight - by an
+// A task sticks to the host it started on. Moving it mid-flight — by an
 // operator editing provider.base_url, or by a peer instance resolving a
-// different row - would send the follow-up calls of one task to a second host
+// different row — would send the follow-up calls of one task to a second host
 // that has never heard of its upstream id. The frozen ctx already hands hooks
 // that base URL as ctx.model.baseUrl, so this also keeps what the adapter sees
 // and what the gateway dials in agreement.
