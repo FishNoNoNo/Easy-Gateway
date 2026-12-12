@@ -29,6 +29,70 @@ const ctxPreload = `
 var __ctx = {};
 var __uncaught = null;
 function __mkCtx() { return __ctx; }
+
+// Header maps are read and written case-insensitively, as the .d.ts promises.
+// A plain object cannot do that, so the two header slots are wrapped in a
+// Proxy: a lookup falls back to a case-insensitive match, and an assignment
+// updates the existing spelling instead of adding a duplicate key. Only string
+// keys are handled; everything else (iteration, JSON, Object.keys) passes
+// straight through to the backing object, so Export/stringify see real keys.
+var __wrappedHeaders = new WeakSet();
+
+function __ciHeaders(o) {
+  if (!o || typeof o !== 'object') return o;
+  if (__wrappedHeaders.has(o)) return o;
+  var p = new Proxy(o, {
+    get: function (t, k) {
+      if (typeof k !== 'string' || k in t) return t[k];
+      var lk = k.toLowerCase();
+      for (var key in t) if (key.toLowerCase() === lk) return t[key];
+      return undefined;
+    },
+    set: function (t, k, v) {
+      if (typeof k !== 'string') { t[k] = v; return true; }
+      if (k in t) { t[k] = v; return true; }
+      var lk = k.toLowerCase();
+      for (var key in t) if (key.toLowerCase() === lk) { t[key] = v; return true; }
+      t[k] = v;
+      return true;
+    },
+    has: function (t, k) {
+      if (typeof k !== 'string' || k in t) return k in t;
+      var lk = k.toLowerCase();
+      for (var key in t) if (key.toLowerCase() === lk) return true;
+      return false;
+    },
+    deleteProperty: function (t, k) {
+      if (typeof k !== 'string' || k in t) return delete t[k];
+      var lk = k.toLowerCase();
+      for (var key in t) if (key.toLowerCase() === lk) return delete t[key];
+      return true;
+    },
+  });
+  __wrappedHeaders.add(p);
+  return p;
+}
+
+// __wrapCtxHeaders swaps the raw header objects for the proxies above. It runs
+// before every hook call, so a hook that replaced ctx.request.headers wholesale
+// is re-wrapped for the next one.
+function __wrapCtxHeaders() {
+  if (__ctx.request && __ctx.request.headers) {
+    __ctx.request.headers = __ciHeaders(__ctx.request.headers);
+  }
+  if (__ctx.response && __ctx.response.headers) {
+    __ctx.response.headers = __ciHeaders(__ctx.response.headers);
+  }
+  if (__ctx.callback && __ctx.callback.headers) {
+    __ctx.callback.headers = __ciHeaders(__ctx.callback.headers);
+  }
+  if (__ctx.rawHeaders) {
+    __ctx.rawHeaders = __ciHeaders(__ctx.rawHeaders);
+  }
+  if (__ctx.client && __ctx.client.headers) {
+    __ctx.client.headers = __ciHeaders(__ctx.client.headers);
+  }
+}
 `
 
 func newSession(id string, cfg Config, program *sobek.Program, spec *CompiledSpec) (*Session, error) {
@@ -85,7 +149,11 @@ func (s *Session) initJSON(doc []byte) error {
 		return err
 	}
 	obj := s.rt.ToValue(v).ToObject(s.rt)
-	return s.rt.Set("__ctx", obj)
+	if err := s.rt.Set("__ctx", obj); err != nil {
+		return err
+	}
+	_, err := s.rt.RunString("__wrapCtxHeaders()")
+	return err
 }
 
 // CtxValue returns the live ctx object.
@@ -98,26 +166,35 @@ func (s *Session) CtxValue() *sobek.Object {
 }
 
 // CtxJSON exports the current ctx as JSON (used after hooks to read back
-// mutations).
+// mutations). Serialisation happens inside the runtime: the header slots are
+// Proxies, and Go's Export() would see an empty object behind them.
 func (s *Session) CtxJSON() ([]byte, error) {
-	obj := s.CtxValue()
-	if obj == nil {
+	if s.CtxValue() == nil {
 		return nil, errors.New("ctx missing")
 	}
-	return json.Marshal(obj.Export())
+	v, err := s.rt.RunString("JSON.stringify(__ctx)")
+	if err != nil {
+		return nil, err
+	}
+	if v == nil || sobek.IsUndefined(v) || sobek.IsNull(v) {
+		return nil, errors.New("ctx not serialisable")
+	}
+	return []byte(v.String()), nil
 }
 
 // RequestJSON reads back ctx.request as portable JSON.
 func (s *Session) RequestJSON() ([]byte, error) {
-	obj := s.CtxValue()
-	if obj == nil {
+	if s.CtxValue() == nil {
 		return nil, errors.New("ctx missing")
 	}
-	r := obj.Get("request")
-	if r == nil || sobek.IsUndefined(r) || sobek.IsNull(r) {
+	v, err := s.rt.RunString("__ctx.request == null ? null : JSON.stringify(__ctx.request)")
+	if err != nil {
+		return nil, err
+	}
+	if v == nil || sobek.IsUndefined(v) || sobek.IsNull(v) || v.String() == "null" {
 		return nil, nil
 	}
-	return json.Marshal(r.Export())
+	return []byte(v.String()), nil
 }
 
 // SetCtxField writes a field on the live ctx object. Values are round-tripped
@@ -136,7 +213,16 @@ func (s *Session) SetCtxField(name string, v any) error {
 	if err := json.Unmarshal(raw, &plain); err != nil {
 		return err
 	}
-	return obj.Set(name, s.rt.ToValue(plain))
+	if err := obj.Set(name, s.rt.ToValue(plain)); err != nil {
+		return err
+	}
+	// A replaced request/response/callback carries a fresh plain header object;
+	// re-wrap it so the next hook still sees case-insensitive headers.
+	switch name {
+	case "request", "response", "callback", "rawHeaders", "client":
+		_, err = s.rt.RunString("__wrapCtxHeaders()")
+	}
+	return err
 }
 
 // Call invokes a hook with optional extra arguments. It returns the exported
@@ -149,6 +235,10 @@ func (s *Session) Call(hook string, extra ...any) (any, error) {
 	obj := s.CtxValue()
 	if obj == nil {
 		return nil, errors.New("ctx missing")
+	}
+	// Re-wrap: the previous hook may have replaced ctx.request wholesale.
+	if _, err := s.rt.RunString("__wrapCtxHeaders()"); err != nil {
+		return nil, err
 	}
 	args := make([]sobek.Value, 0, len(extra)+1)
 	args = append(args, obj)

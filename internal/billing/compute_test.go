@@ -68,7 +68,7 @@ func TestConvertPricingKeepsDeclaredCurrency(t *testing.T) {
 	}
 	rp := ConvertPricing(p, 7)
 	if rp.InputPerMTok != 7 {
-		t.Fatalf("inputPerMTok %d want 7", rp.InputPerMTok)
+		t.Fatalf("inputPerMTok %v want 7", rp.InputPerMTok)
 	}
 	if rp.PerSecond != 700_000 {
 		t.Fatalf("perSecond %d want 700000", rp.PerSecond)
@@ -127,4 +127,32 @@ func TestWALAppendAndReplay(t *testing.T) {
 		t.Fatalf("expected 2 WAL lines, got %d", len(lines))
 	}
 	_ = w
+}
+
+// TestCheapModelPricingKeepsFractionalRate pins the fix for a silent zero: a
+// per-token price below 0.5 micro-USD/token (under $0.50 per million tokens)
+// used to round to zero, so cheap models were served for free.
+func TestCheapModelPricingKeepsFractionalRate(t *testing.T) {
+	p := &provider.Pricing{
+		Currency:           "USD",
+		InputPerMTok:       f(0.12),
+		OutputPerMTok:      f(0.48),
+		CachedInputPerMTok: f(0.0024),
+	}
+	rp := ConvertPricing(p, 1)
+	if rp.InputPerMTok != 0.12 || rp.OutputPerMTok != 0.48 {
+		t.Fatalf("token price lost precision: %+v", rp)
+	}
+	// 1M input tokens at 0.12 micro-USD/token = 120,000 micro-USD.
+	u := protocol.Usage{Input: 1_000_000}
+	total, bd := Compute(rp, u)
+	if total != 120_000 {
+		t.Fatalf("total %d want 120000 (%v)", total, bd)
+	}
+	// Cached tokens are a subset of input and priced separately.
+	u = protocol.Usage{Input: 1_000_000, Cached: 1_000_000}
+	total, _ = Compute(rp, u)
+	if total != 2_400 {
+		t.Fatalf("cached-only total %d want 2400", total)
+	}
 }

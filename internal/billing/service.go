@@ -471,12 +471,14 @@ func ConvertPricing(p *provider.Pricing, currencyPerUSD float64) *ResolvedPricin
 		currencyPerUSD = 1
 	}
 	// perMTok prices are per million tokens, micro-per-token numerically equals
-	// per-million, so the value passes through untouched.
-	toMicro := func(v *float64) int64 {
+	// per-million, so the value passes through untouched. Token prices stay
+	// fractional: rounding them to integers would zero out every model priced
+	// below $0.50/Mtok.
+	toMicro := func(v *float64) float64 {
 		if v == nil {
 			return 0
 		}
-		return RoundMicros(*v)
+		return *v
 	}
 	toPerUnit := func(v *float64) int64 {
 		if v == nil {
@@ -534,12 +536,13 @@ func PricingInUSD(s *Snapshot) *ResolvedPricing {
 	}
 	r := s.PricingFXRate
 	fold := func(v int64) int64 { return RoundMicros(float64(v) / r) }
+	foldTok := func(v float64) float64 { return v / r }
 	out := &ResolvedPricing{
-		InputPerMTok:       fold(s.Pricing.InputPerMTok),
-		OutputPerMTok:      fold(s.Pricing.OutputPerMTok),
-		CachedInputPerMTok: fold(s.Pricing.CachedInputPerMTok),
-		CacheWritePerMTok:  fold(s.Pricing.CacheWritePerMTok),
-		ReasoningPerMTok:   fold(s.Pricing.ReasoningPerMTok),
+		InputPerMTok:       foldTok(s.Pricing.InputPerMTok),
+		OutputPerMTok:      foldTok(s.Pricing.OutputPerMTok),
+		CachedInputPerMTok: foldTok(s.Pricing.CachedInputPerMTok),
+		CacheWritePerMTok:  foldTok(s.Pricing.CacheWritePerMTok),
+		ReasoningPerMTok:   foldTok(s.Pricing.ReasoningPerMTok),
 		PerSecond:          fold(s.Pricing.PerSecond),
 		PerChar:            fold(s.Pricing.PerChar),
 		PerRequest:         fold(s.Pricing.PerRequest),
