@@ -723,15 +723,16 @@ func scopeUserID(sess *Session, requested string) string {
 func (s *Server) handleRequests(c *gin.Context) {
 	sess := CurrentSession(c)
 	f := store.RequestFilter{
-		UserID:      scopeUserID(sess, c.Request.URL.Query().Get("user_id")),
-		PublicModel: c.Request.URL.Query().Get("model"),
-		ProviderID:  c.Request.URL.Query().Get("provider_id"),
-		Status:      c.Request.URL.Query().Get("status"),
-		ErrorCode:   c.Request.URL.Query().Get("error_code"),
-		TraceID:     c.Request.URL.Query().Get("trace_id"),
-		Query:       c.Request.URL.Query().Get("q"),
-		Page:        s.queryInt(c, "page"),
-		PageSize:    s.queryInt(c, "page_size"),
+		UserID:       scopeUserID(sess, c.Request.URL.Query().Get("user_id")),
+		GatewayKeyID: c.Request.URL.Query().Get("gateway_key_id"),
+		PublicModel:  c.Request.URL.Query().Get("model"),
+		ProviderID:   c.Request.URL.Query().Get("provider_id"),
+		Status:       c.Request.URL.Query().Get("status"),
+		ErrorCode:    c.Request.URL.Query().Get("error_code"),
+		TraceID:      c.Request.URL.Query().Get("trace_id"),
+		Query:        c.Request.URL.Query().Get("q"),
+		Page:         s.queryInt(c, "page"),
+		PageSize:     s.queryInt(c, "page_size"),
 	}
 	f.From = parseTimeParam(c, "from")
 	f.To = parseTimeParam(c, "to")
@@ -780,13 +781,14 @@ func (s *Server) handleExportRequests(c *gin.Context) {
 	sess := CurrentSession(c)
 	// Same filters as the list endpoint.
 	f := store.RequestFilter{
-		UserID:      scopeUserID(sess, c.Request.URL.Query().Get("user_id")),
-		PublicModel: c.Request.URL.Query().Get("model"),
-		ProviderID:  c.Request.URL.Query().Get("provider_id"),
-		Status:      c.Request.URL.Query().Get("status"),
-		ErrorCode:   c.Request.URL.Query().Get("error_code"),
-		Query:       c.Request.URL.Query().Get("q"),
-		Page:        1, PageSize: 5000,
+		UserID:       scopeUserID(sess, c.Request.URL.Query().Get("user_id")),
+		GatewayKeyID: c.Request.URL.Query().Get("gateway_key_id"),
+		PublicModel:  c.Request.URL.Query().Get("model"),
+		ProviderID:   c.Request.URL.Query().Get("provider_id"),
+		Status:       c.Request.URL.Query().Get("status"),
+		ErrorCode:    c.Request.URL.Query().Get("error_code"),
+		Query:        c.Request.URL.Query().Get("q"),
+		Page:         1, PageSize: 5000,
 	}
 	f.From = parseTimeParam(c, "from")
 	f.To = parseTimeParam(c, "to")
@@ -798,13 +800,14 @@ func (s *Server) handleExportRequests(c *gin.Context) {
 	c.Header("Content-Type", "text/csv; charset=utf-8")
 	c.Header("Content-Disposition", "attachment; filename=requests.csv")
 	_, _ = c.Writer.Write([]byte("\ufeff")) // BOM so Excel reads UTF-8
-	_, _ = c.Writer.Write([]byte("id,created_at,trace_id,user_id,model,provider,status,http_status,latency_ms,ttfb_ms,input,output,cached,cost_micros,error_code\n"))
+	_, _ = c.Writer.Write([]byte("id,created_at,trace_id,user_id,model,provider,status,http_status,latency_ms,ttfb_ms,input,output,cached,cost_micros,error_code,gateway_key_id\n"))
 	for _, rec := range rows {
 		line := strings.Join([]string{
 			i64(rec.ID), rec.CreatedAt.UTC().Format(time.RFC3339), rec.TraceID, rec.UserID,
 			rec.PublicModel, rec.ProviderID, rec.Status, i64(int64(rec.HTTPStatus)),
 			i64(int64(rec.LatencyMs)), i64(int64(rec.TTFBMs)), i64(rec.InputTokens),
 			i64(rec.OutputTokens), i64(rec.CachedTokens), i64(rec.CostMicros), rec.ErrorCode,
+			rec.GatewayKeyID,
 		}, ",")
 		_, _ = c.Writer.Write([]byte(line + "\n"))
 	}
@@ -1209,8 +1212,11 @@ func (s *Server) handlePatchUser(c *gin.Context) {
 }
 
 func (s *Server) handleGatewayKeys(c *gin.Context) {
+	// A non-admin may only list their own keys; the queried id is ignored for
+	// them, exactly as it is on the request list.
+	sess := CurrentSession(c)
 	res, err := s.Store.ListGatewayKeysPage(c.Request.Context(),
-		c.Request.URL.Query().Get("user_id"), s.queryInt(c, "page"), s.queryInt(c, "page_size"))
+		scopeUserID(sess, c.Request.URL.Query().Get("user_id")), s.queryInt(c, "page"), s.queryInt(c, "page_size"))
 	if err != nil {
 		writeErr(c, err)
 		return

@@ -91,6 +91,19 @@ export const api = {
   // API keys
   apiKeys: (f: { user_id?: string; page?: number; page_size?: number } = {}) =>
     request<Page<ApiKey>>('GET', `/api/gateway-keys${qs(f)}`),
+  // allApiKeys pages through every key of an account; the requests page needs
+  // the full list to offer a per-key filter, and the key list endpoint caps a
+  // page at 500.
+  allApiKeys: async (userID?: string): Promise<ApiKey[]> => {
+    const out: ApiKey[] = []
+    for (let page = 1; ; page++) {
+      const res = await request<Page<ApiKey>>(
+        'GET', `/api/gateway-keys${qs({ user_id: userID || undefined, page, page_size: 500 })}`,
+      )
+      out.push(...res.items)
+      if (res.items.length === 0 || out.length >= res.total) return out
+    }
+  },
   createApiKey: (k: { user_id: string; name: string; quota_micros?: number; rpm_limit?: number }) =>
     request<IssuedKey>('POST', '/api/gateway-keys', k),
   patchApiKey: (id: string, k: Record<string, unknown>) =>

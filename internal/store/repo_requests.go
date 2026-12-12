@@ -41,23 +41,27 @@ func NormalizePaging(page, pageSize int) (int, int) {
 
 // RequestFilter narrows ListRequests.
 type RequestFilter struct {
-	UserID      string
-	PublicModel string
-	ProviderID  string
-	Status      string
-	ErrorCode   string
-	TraceID     string
-	Query       string // free-text: model or trace id
-	From        *time.Time
-	To          *time.Time
-	Page        int
-	PageSize    int
+	UserID       string
+	GatewayKeyID string
+	PublicModel  string
+	ProviderID   string
+	Status       string
+	ErrorCode    string
+	TraceID      string
+	Query        string // free-text: model or trace id
+	From         *time.Time
+	To           *time.Time
+	Page         int
+	PageSize     int
 }
 
 // scope applies the filter predicates to q.
 func (f RequestFilter) scope(q *gorm.DB) *gorm.DB {
 	if f.UserID != "" {
 		q = q.Where("user_id = ?", f.UserID)
+	}
+	if f.GatewayKeyID != "" {
+		q = q.Where("gateway_key_id = ?", f.GatewayKeyID)
 	}
 	if f.PublicModel != "" {
 		q = q.Where("public_model = ?", f.PublicModel)

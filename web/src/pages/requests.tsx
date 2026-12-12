@@ -35,6 +35,10 @@ export function RequestsPage() {
   // signed-in account for everyone, admins included.
   const userParam = sp.get('user_id')
   const userFilter = userParam === 'all' ? '' : (userParam ?? auth.userID)
+  // A key filter only means something inside one account, so it is ignored
+  // while everyone is shown; the server still pins a non-admin to their own
+  // scope regardless.
+  const keyFilter = userFilter === '' ? '' : (sp.get('gateway_key_id') ?? '')
 
   const filter = {
     q: sp.get('q') ?? '',
@@ -43,6 +47,7 @@ export function RequestsPage() {
     // Admins start on their own records rather than everyone's; "全部用户"
     // stays one click away.
     user_id: userFilter,
+    gateway_key_id: keyFilter,
     provider_id: sp.get('provider_id') ?? '',
     from: sp.get('from') ?? '',
     to: sp.get('to') ?? '',
@@ -56,12 +61,31 @@ export function RequestsPage() {
     setPage(1)
   }
 
+  // Switching the owner drops the key filter: those rows could not exist, and
+  // silently showing an empty table is worse than starting clean.
+  const setUser = (v: string) => {
+    const next = new URLSearchParams(sp)
+    if (v) next.set('user_id', v)
+    else next.delete('user_id')
+    next.delete('gateway_key_id')
+    setSP(next, { replace: true })
+    setPage(1)
+  }
+
   // Only administrators may enumerate users; anyone else is pinned to
   // themselves server-side and needs no selector.
   const users = useQuery({
     queryKey: ['users', 'all'],
     queryFn: () => api.users({ page_size: 500 }),
     enabled: isAdmin,
+  })
+
+  // The key selector needs the owner's keys. A non-admin asking without a
+  // user_id gets exactly their own keys, which is what the card is for.
+  const keys = useQuery({
+    queryKey: ['gateway-keys', 'all', userFilter],
+    queryFn: () => api.allApiKeys(userFilter || undefined),
+    enabled: userFilter !== '',
   })
 
   const requests = useQuery({
@@ -73,6 +97,7 @@ export function RequestsPage() {
         model: filter.model || undefined,
         status: filter.status || undefined,
         user_id: filter.user_id || undefined,
+        gateway_key_id: filter.gateway_key_id || undefined,
         provider_id: filter.provider_id || undefined,
         from: filter.from || undefined,
         to: filter.to || undefined,
@@ -126,6 +151,7 @@ export function RequestsPage() {
   const exportURL = api.exportRequestsURL({
     q: filter.q || undefined, model: filter.model || undefined,
     status: filter.status || undefined, user_id: filter.user_id || undefined,
+    gateway_key_id: filter.gateway_key_id || undefined,
     provider_id: filter.provider_id || undefined,
     from: filter.from || undefined, to: filter.to || undefined,
   })
@@ -171,7 +197,7 @@ export function RequestsPage() {
         {isAdmin && (
           <Select
             value={userFilter || 'all'}
-            onValueChange={(v) => setFilter('user_id', v === 'all' ? 'all' : v)}
+            onValueChange={(v) => setUser(v === 'all' ? 'all' : v)}
           >
             <SelectTrigger className="w-52"><SelectValue placeholder="全部用户" /></SelectTrigger>
             <SelectContent>
@@ -180,6 +206,25 @@ export function RequestsPage() {
                 <SelectItem key={u.id} value={u.id}>
                   {u.email}
                   {u.id === auth.userID && <span className="text-xs text-muted-foreground">（我）</span>}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+        {/* Keys belong to one account, so the selector only appears once an
+            owner is chosen; "全部用户" has no meaningful key list. */}
+        {userFilter !== '' && (
+          <Select
+            value={filter.gateway_key_id || 'all'}
+            onValueChange={(v) => setFilter('gateway_key_id', v === 'all' ? '' : v)}
+          >
+            <SelectTrigger className="w-52"><SelectValue placeholder="全部密钥" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部密钥</SelectItem>
+              {(keys.data ?? []).map((k) => (
+                <SelectItem key={k.id} value={k.id}>
+                  {k.name || k.id}
+                  <span className="ml-1 font-mono text-xs text-muted-foreground">{k.prefix}…</span>
                 </SelectItem>
               ))}
             </SelectContent>
@@ -248,6 +293,7 @@ function RequestDetailDialog({ id, onClose }: { id: number; onClose: () => void 
             <Row label="Trace" value={<code className="text-xs">{d.trace_id}</code>} />
             <Row label="项目" value={d.public_model} />
             <Row label="供应商 / 模型" value={`${d.provider_id || '—'} / ${d.model_id || '—'}`} />
+            <Row label="密钥" value={<code className="text-xs">{d.gateway_key_id || '—'}</code>} />
             <Row label="状态" value={<StatusBadge status={d.status} />} />
             <Row label="HTTP" value={d.http_status} />
             <Row label="流式" value={d.stream ? '是' : '否'} />
