@@ -56,6 +56,66 @@ func anthropicUpstream(t *testing.T) *httptest.Server {
 	}))
 }
 
+// readOnlyHookAdapter has a hook that only reads ctx.client, never touches the
+// body. A same-format call must still go through verbatim: the mere presence of
+// a hook must not force the canonical round trip.
+const readOnlyHookAdapter = `defineProvider({
+  apiVersion: 1, id: 'ro', name: 'RO', baseUrl: '{{UPSTREAM}}',
+  auth: { type: 'bearer' },
+  models: [{
+    id: 'chat-ro', kind: 'chat',
+    endpoints: [{ format: 'anthropic', path: '/v1/messages' }],
+    pricing: { inputPerMTok: 1, outputPerMTok: 2 }
+  }],
+  hooks: ['onClientRequest'],
+  onClientRequest(ctx) {
+    ctx.state.clientFormat = ctx.client.format
+  }
+})`
+
+// TestReadOnlyHookKeepsDirectPath: an adapter hook that reads but does not edit
+// the body must not lose the client's original bytes. Fields the canonical
+// shape has no slot for still reach the upstream.
+func TestReadOnlyHookKeepsDirectPath(t *testing.T) {
+	var got map[string]any
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dec := json.NewDecoder(r.Body)
+		_ = dec.Decode(&got)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+		  "id":"msg_1","type":"message","role":"assistant",
+		  "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+		  "usage":{"input_tokens":2,"output_tokens":1}
+		}`))
+	}))
+	defer up.Close()
+	h := newHarness(t, map[string]string{"ro": readOnlyHookAdapter}, up.URL)
+
+	resp, body := postInbound(t, h, "/v1/messages", `{
+	  "model":"chat-ro","max_tokens":16,
+	  "thinking":{"type":"enabled","budget_tokens":2048},
+	  "system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral"}}],
+	  "messages":[{"role":"user","content":"hi"}]
+	}`, map[string]string{
+		"x-api-key":    h.gatewayKey,
+		"Content-Type": "application/json",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d body %s", resp.StatusCode, body)
+	}
+	// A canonical round trip would have dropped both of these.
+	if got["thinking"] == nil {
+		t.Fatalf("thinking dropped by a read-only hook: %v", got)
+	}
+	sys, _ := got["system"].([]any)
+	if len(sys) == 0 {
+		t.Fatalf("system blocks dropped: %v", got["system"])
+	}
+	if _, ok := sys[0].(map[string]any)["cache_control"]; !ok {
+		t.Fatalf("cache_control dropped: %v", sys[0])
+	}
+}
+
 // TestHooksSeeBothFormats: a hook can read the client protocol and the wire
 // shape of the body it was handed, without guessing field names.
 func TestHooksSeeBothFormats(t *testing.T) {

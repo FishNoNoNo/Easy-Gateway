@@ -554,6 +554,10 @@ func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedP
 		return nil, nil, nil, protocol.AsGateway(err, "build_upstream")
 	}
 	base.Headers = mergeClientHeaders(base.Headers, req.Req.Headers, spec.HeaderRules)
+	// The outbound body before any hook runs. A hook's ctx.request read-back
+	// echoes this body too, so comparing against it tells a hook that rewrote
+	// the body from one that only read it.
+	baseBody := append([]byte(nil), base.Body...)
 
 	if !usesJS(lp) {
 		if err := e.applyAuth(ctx, spec, km, base); err != nil {
@@ -571,6 +575,10 @@ func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedP
 	body, _ := req.Req.Body()
 	doc.Body = body
 	doc.Request = requestDocOf(base, ep.FormatOrDefault())
+	// The canonical body before the hook ran, to tell a hook that edited it
+	// from one that merely read it. ctx.body always echoes back through the
+	// ctx, so its presence alone says nothing.
+	origBody, _ := json.Marshal(body)
 	if err := jsengine.InitSession(sess, doc); err != nil {
 		sess.Release()
 		return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_init", err.Error())
@@ -596,16 +604,33 @@ func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedP
 			"onClientRequest declared a task on a synchronous endpoint; use the task route").
 			WithScope(protocol.ScopeProvider)
 	}
-	// A body returned by onClientRequest is the new canonical body. Re-derive
-	// the endpoint body from it so beforeRequestUpstream sees the converted
-	// shape, keeping any request fields the hook set directly.
-	if rb.Body != nil {
+	// Two independent slots come back from the hook:
+	//
+	//	ctx.body          the canonical body; ctx.request.body echoes the body
+	//	                  BuildUpstream derived from it before the hook ran
+	//	ctx.request       url / method / headers / query, plus that echo
+	//
+	// A ctx.body rewrite wins: re-derive the endpoint body from it. An untouched
+	// echo must be ignored, or adopting ctx.request would silently undo the
+	// rewrite and, on a same-format call, drop the client's original bytes.
+	bodyEdited := rb.Body != nil && bodyChanged(origBody, rb.Body)
+	if bodyEdited {
 		if shaped, err := rebuildBody(req.Req, rb.Body, spec, cand.Model, ep); err == nil {
 			doc.Request.Body = shaped
 		}
 	}
 	if rb.Request != nil {
-		doc.Request = *rb.Request
+		requestEdited := bodyChanged(baseBody, rb.Request.Body)
+		doc.Request.URL = rb.Request.URL
+		doc.Request.BaseURL = rb.Request.BaseURL
+		doc.Request.Method = rb.Request.Method
+		doc.Request.Headers = rb.Request.Headers
+		doc.Request.Query = rb.Request.Query
+		doc.Request.Format = rb.Request.Format
+		if requestEdited && !bodyEdited {
+			// The hook rewrote the outbound body directly; it is authoritative.
+			doc.Request.Body = rb.Request.Body
+		}
 	}
 	if err := sess.SetCtxField("request", doc.Request); err != nil {
 		sess.Release()
@@ -629,6 +654,38 @@ func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedP
 		return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "auth_failed", err.Error()).WithScope(protocol.ScopeProvider)
 	}
 	return up, sess, rb.Reserve, nil
+}
+
+// bodyChanged reports whether a hook's ctx.body differs from the canonical body
+// it was given. It compares canonical JSON so key order and formatting do not
+// count as an edit.
+func bodyChanged(orig []byte, now any) bool {
+	if now == nil {
+		return false
+	}
+	cur, err := json.Marshal(now)
+	if err != nil {
+		// An unmarshalable body cannot be compared; treat it as an edit so a
+		// genuinely broken hook surfaces rather than silently passing through.
+		return true
+	}
+	return !bytes.Equal(canonicalJSON(orig), canonicalJSON(cur))
+}
+
+// canonicalJSON re-encodes JSON with sorted maps and normalised numbers so two
+// encodings of the same document compare equal.
+func canonicalJSON(raw []byte) []byte {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return raw
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return raw
+	}
+	return b
 }
 
 // rebuildBody converts a shaped canonical body through the endpoint rules and
