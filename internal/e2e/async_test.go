@@ -143,6 +143,11 @@ func TestEndToEndImageTaskStyle(t *testing.T) {
 	if row.Status != "success" {
 		t.Fatalf("request row not closed: %+v", row)
 	}
+	// A task has no single synchronous call to time, so latency is its whole
+	// life. A zero here is the bug the column's default used to hide.
+	if row.LatencyMs <= 0 {
+		t.Fatalf("latency_ms %d, want the task's wall time", row.LatencyMs)
+	}
 }
 
 // videoTaskAdapter is a task-style adapter: the client sees a task object.
