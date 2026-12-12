@@ -211,6 +211,7 @@ declare interface RequestSlot {
   /** ProviderSpec.baseUrl */
   readonly baseUrl: string
   method: string
+  /** 大小写不敏感：读写都可以用小写拼写，已存在的 key 不会被重复添加 */
   headers: Record<string, string>
   query: Record<string, string>
   /** 序列化前的对象；multipart / 二进制由 Go 处理 */
@@ -482,6 +483,13 @@ declare interface Endpoint {
   name?: string
 }
 
+/**
+ * 客户端请求头 / 上游响应头的转发规则。
+ *
+ * 请求侧默认**透传**客户端头（hop-by-hop、网关 Key、`Accept-Encoding` 等固定清单除外），
+ * 这里写的 allow/deny 在这份集合上收窄，不是从零开始的白名单。同一侧 allow 与 deny
+ * 互斥。没写就整份透传。
+ */
 declare interface HeaderRules {
   request?: { allow?: string[]; deny?: string[] }
   response?: { allow?: string[]; deny?: string[] }

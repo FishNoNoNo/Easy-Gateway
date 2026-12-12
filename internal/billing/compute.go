@@ -11,14 +11,17 @@ import (
 	"github.com/easy-gateway/easy-gateway/internal/protocol"
 )
 
-// ResolvedPricing is the post-conversion price table. All values are micro-USD
-// per unit, rounded to integers.
+// ResolvedPricing is the post-conversion price table. Per-token prices are
+// micro-USD per token and stay fractional: a price below 0.5 micro-USD/token
+// (under $0.50 per million tokens) would round to zero as an integer, and most
+// cheap models sit there. Per-unit prices (image, second, char, request) are
+// whole micro-USD and stay integers.
 type ResolvedPricing struct {
-	InputPerMTok       int64
-	OutputPerMTok      int64
-	CachedInputPerMTok int64
-	CacheWritePerMTok  int64
-	ReasoningPerMTok   int64
+	InputPerMTok       float64
+	OutputPerMTok      float64
+	CachedInputPerMTok float64
+	CacheWritePerMTok  float64
+	ReasoningPerMTok   float64
 	PerImage           map[string]int64
 	PerSecond          int64
 	PerChar            int64
@@ -82,17 +85,24 @@ func Compute(p *ResolvedPricing, u protocol.Usage) (int64, map[string]int64) {
 			breakdown[name] += v
 		}
 	}
+	// Per-token prices are fractional micro-USD, so each dimension is rounded
+	// once after multiplying; the sum of the rounded dimensions is the charge.
+	addTok := func(name string, tokens int64, price float64) {
+		if tokens != 0 && price != 0 {
+			add(name, RoundMicros(float64(tokens)*price))
+		}
+	}
 
 	normal := u.Input - u.Cached - u.CacheWrite
 	if normal < 0 {
 		normal = 0
 	}
 	// Prices are micro-USD per token (USD/1M token numerically equal).
-	add("input", normal*p.InputPerMTok)
-	add("cached", u.Cached*p.CachedInputPerMTok)
-	add("cache_write", u.CacheWrite*p.CacheWritePerMTok)
-	add("output", u.Output*p.OutputPerMTok)
-	add("reasoning", u.Reasoning*p.ReasoningPerMTok)
+	addTok("input", normal, p.InputPerMTok)
+	addTok("cached", u.Cached, p.CachedInputPerMTok)
+	addTok("cache_write", u.CacheWrite, p.CacheWritePerMTok)
+	addTok("output", u.Output, p.OutputPerMTok)
+	addTok("reasoning", u.Reasoning, p.ReasoningPerMTok)
 	add("images", u.Images*p.ImagePrice(u.ImageSize))
 	add("duration", int64(math.Round(u.Duration*float64(p.PerSecond))))
 	add("chars", u.Chars*p.PerChar)

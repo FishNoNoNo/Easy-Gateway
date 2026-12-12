@@ -361,19 +361,7 @@ func parseCreateJobID(model provider.ModelSpec, parsed any) string {
 // mergeClientHeaders applies headerRules.request to the client's headers and
 // fills in any the adapter did not set.
 func mergeClientHeaders(in map[string]string, client http.Header, rules *provider.HeaderRules) map[string]string {
-	if in == nil {
-		in = map[string]string{}
-	}
-	if rules == nil || rules.Request == nil {
-		return in
-	}
-	for k, v := range provider.FilterHeaders(rules.Request, headerMap(client)) {
-		if _, exists := in[k]; exists {
-			continue
-		}
-		in[k] = v
-	}
-	return in
+	return provider.MergeClientHeaders(in, client, rules)
 }
 
 func toString(v any) string {

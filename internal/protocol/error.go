@@ -108,6 +108,10 @@ func DefaultHTTPStatus(c ErrorClass) int {
 		return 429
 	case ClassInvalidRequest, ClassCapability, ClassContent:
 		return 400
+	case ClassClient:
+		// The upstream rejected this request (4xx). Passing 4xx through keeps
+		// the client from reading a gateway fault into an upstream refusal.
+		return 422
 	case ClassModelNotFound:
 		return 404
 	case ClassTimeout:

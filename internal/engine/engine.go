@@ -276,7 +276,7 @@ func (e *Engine) attemptChain(ctx context.Context, req Request, res *router.Reso
 	// Budget counts every upstream attempt, including ones spent walking the
 	// endpoint list. X-EG-Retry: false collapses it to a single attempt while
 	// still allowing endpoint failover.
-	maxAttempts := maxInt(e.cfg.MaxAttempts, 6)
+	maxAttempts := e.cfg.MaxAttempts
 	if req.DisableRetry {
 		maxAttempts = 1
 	}
@@ -312,15 +312,10 @@ func (e *Engine) attemptChain(ctx context.Context, req Request, res *router.Reso
 			}
 			lastErr = ge
 			e.cfg.Breaker.Record(cand.ProviderID, cand.ModelID, ep.NameOrDefault(), false)
+			// A class that is not switchable is final: another endpoint of the
+			// same model shares the failure (a rejected request stays rejected).
 			if !endpoint.Switchable(ge.Class) || !budget.CanAttempt() {
-				// Fatal for this request.
-				if ge.Class == protocol.ClassInvalidRequest || ge.Class == protocol.ClassAuth ||
-					ge.Class == protocol.ClassContent || ge.Class == protocol.ClassCapability {
-					return Result{}, ge
-				}
-				if !budget.CanAttempt() {
-					return Result{}, ge
-				}
+				return Result{}, ge
 			}
 			// A target-scoped error means the whole target is unusable. Only the
 			// endpoint list is cut short here: another candidate in the same
@@ -1028,6 +1023,12 @@ func (e *Engine) runSettleHook(ctx context.Context, sess *jsengine.Session, usag
 	if sess == nil {
 		return nil, 0, nil
 	}
+	// beforeSettle prices from ctx.usage, so the accumulated usage must be on
+	// the ctx before the hook runs. A hook that writes ctx.usage itself still
+	// wins: ReadCtx below merges whatever it left there.
+	if usage != nil {
+		_ = sess.SetCtxField("usage", usageDoc(*usage))
+	}
 	ret, ge := jsengine.CallHook(sess, "", jsengine.HookBeforeSettle)
 	if ge != nil {
 		return nil, 0, ge
@@ -1187,20 +1188,7 @@ func buildHTTPRequest(ctx context.Context, up *endpoint.UpstreamRequest) (*http.
 }
 
 func mergeClientHeaders(in map[string]string, client http.Header, rules *provider.HeaderRules) map[string]string {
-	if in == nil {
-		in = map[string]string{}
-	}
-	if rules == nil || rules.Request == nil {
-		return in
-	}
-	filtered := provider.FilterHeaders(rules.Request, headerMap(client))
-	for k, v := range filtered {
-		if _, exists := in[k]; exists {
-			continue
-		}
-		in[k] = v
-	}
-	return in
+	return provider.MergeClientHeaders(in, client, rules)
 }
 
 func filteredResponseHeaders(h http.Header, rules *provider.HeaderRules) map[string]string {
@@ -1277,6 +1265,30 @@ func lookupPath(doc map[string]any, path string) (any, bool) {
 		}
 	}
 	return cur, true
+}
+
+// usageDoc renders usage in the shape ctx.usage carries for adapters.
+func usageDoc(u protocol.Usage) map[string]any {
+	doc := map[string]any{}
+	put := func(k string, v int64) {
+		if v != 0 {
+			doc[k] = v
+		}
+	}
+	put("input", u.Input)
+	put("output", u.Output)
+	put("cached", u.Cached)
+	put("cacheWrite", u.CacheWrite)
+	put("reasoning", u.Reasoning)
+	put("images", u.Images)
+	put("chars", u.Chars)
+	if u.Duration != 0 {
+		doc["duration"] = u.Duration
+	}
+	if len(u.Units) > 0 {
+		doc["units"] = u.Units
+	}
+	return doc
 }
 
 func mergeUsage(dst *protocol.Usage, m map[string]any) {

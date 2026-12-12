@@ -133,6 +133,13 @@ func fromStatus(status int, header http.Header, body any) Decision {
 		class, code = protocol.ClassOverload, "upstream_overload"
 	case status >= 500:
 		class, code = protocol.ClassUpstream, "upstream_error"
+	case status == 402:
+		// The upstream refused the request for a billing reason (no balance,
+		// quota exhausted). It is the client's request that cannot be served as
+		// asked, not a gateway fault, so 4xx is the honest answer.
+		class, code = protocol.ClassClient, "upstream_payment_required"
+	case status >= 400 && status < 500:
+		class, code = protocol.ClassClient, "upstream_rejected"
 	default:
 		class, code = protocol.ClassClient, "upstream_rejected"
 	}
