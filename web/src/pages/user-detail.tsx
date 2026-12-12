@@ -46,7 +46,13 @@ export function UserDetailPage() {
 
   const keyColumns: Column<ApiKey>[] = [
     { key: 'name', header: '名称', cell: (k) => k.name || '(未命名)' },
-    { key: 'prefix', header: '密钥', cell: (k) => <code className="font-mono text-xs">{k.prefix}…</code> },
+    {
+      key: 'prefix',
+      header: '密钥前缀',
+      cell: (k) => (
+        <code className="font-mono text-xs" title="完整密钥只在签发时显示一次">{k.prefix}…</code>
+      ),
+    },
     { key: 'status', header: '状态', cell: (k) => <StatusBadge status={k.status} /> },
     {
       key: 'quota',
