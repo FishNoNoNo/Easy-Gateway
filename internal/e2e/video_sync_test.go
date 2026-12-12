@@ -287,8 +287,59 @@ func TestEndToEndVideoAsyncStillRequiresJobID(t *testing.T) {
 	}
 }
 
-// TestEndToEndVideoSyncQuotaExceeded: a hold that does not fit refuses the call
-// before the upstream is touched.
+// TestEndToEndVideoSyncKeepsUpstreamErrorBody: a task whose upstream refused the
+// call records the upstream body verbatim on its request row, and the client
+// task object carries only the gateway's error code.
+func TestEndToEndVideoSyncKeepsUpstreamErrorBody(t *testing.T) {
+	const answer = `{"detail":[{"loc":["body","prompt"],"msg":"too long"}],"trace":"up-77"}`
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(422)
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer up.Close()
+
+	src := `defineProvider({
+	  apiVersion: 1, id: 'ev', name: 'EV', baseUrl: '{{UPSTREAM}}',
+	  auth: { type: 'bearer' },
+	  models: [{ id: 'ev-a', kind: 'video',
+	    endpoints: [{ format: 'openai', path: '/v1/video/sync' }],
+	    pricing: { currency: 'USD' } }],
+	  asyncDefaults: { intervalMs: 20, maxIntervalMs: 50 }
+	})`
+	h := newHarness(t, map[string]string{"ev": src}, up.URL)
+	resp, body := h.post(t, "/v1/videos", `{"model":"ev-a","prompt":"x"}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("create status %d body %s", resp.StatusCode, body)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil || created.ID == "" {
+		t.Fatalf("no task id: %s", body)
+	}
+	job := h.waitJob(t, created.ID, 5*time.Second)
+	if job.Status != string(protocol.JobFailed) {
+		t.Fatalf("job status %q", job.Status)
+	}
+	// The task object the client polls must not grow the raw upstream answer.
+	resp, body = h.get(t, "/v1/videos/"+created.ID)
+	if resp.StatusCode != 200 {
+		t.Fatalf("task read %d %s", resp.StatusCode, body)
+	}
+	if strings.Contains(string(body), "up-77") {
+		t.Fatalf("upstream body leaked into the task object: %s", body)
+	}
+
+	row := waitSettledRow(t, h)
+	if row.Status != "error" || row.ErrorCode != "invalid_request" {
+		t.Fatalf("row error: %+v", row)
+	}
+	if row.ErrorBody != answer {
+		t.Fatalf("error_body = %q, want the raw upstream answer", row.ErrorBody)
+	}
+}
+
 func TestEndToEndVideoSyncQuotaExceeded(t *testing.T) {
 	var calls atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

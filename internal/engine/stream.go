@@ -45,7 +45,7 @@ func (e *Engine) handleStream(ctx context.Context, cancel context.CancelFunc, re
 	if sess != nil {
 		_ = sess.SetCtxField("response", &jsengine.ResponseDoc{Status: resp.StatusCode, Headers: headerMap(resp.Header)})
 		if _, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookBeforeResponse); ge != nil {
-			markStreamError(rec, ge.Code, ge.Message)
+			markStreamError(rec, ge.Code, ge.Message, ge.RawBody)
 			rec.HTTPStatus = ge.HTTPStatus
 			sess.Release()
 			resp.Body.Close()
@@ -138,7 +138,7 @@ func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req 
 			if converter != nil {
 				outs, done, err := converter.Handle(f.event, f.data)
 				if err != nil {
-					markStreamError(rec, "upstream_stream_interrupted", "stream parse failed")
+					markStreamError(rec, "upstream_stream_interrupted", "stream parse failed", f.data)
 					out <- protocol.StreamEvent{Event: "error", Data: []byte(`{"error":{"code":"upstream_stream_interrupted","type":"gateway_error","message":"stream parse failed"}}`)}
 					return
 				}
@@ -175,11 +175,12 @@ func formatOf(spec *provider.Spec) string {
 
 // markStreamError records a mid-stream failure. The client already has a 200
 // status by then, so only the record and the error event reflect it.
-func markStreamError(rec *store.Request, code, msg string) {
+func markStreamError(rec *store.Request, code, msg string, raw []byte) {
 	rec.Status = "error"
 	rec.ErrorScope = string(protocol.ScopeUpstream)
 	rec.ErrorCode = code
 	rec.ErrorMsg = truncate(msg, 1024)
+	rec.ErrorBody = protocol.RecordBody(raw)
 }
 
 // maybeScanUsage extracts a trailing usage object from a passthrough frame

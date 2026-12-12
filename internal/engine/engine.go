@@ -175,6 +175,7 @@ func (e *Engine) Do(ctx context.Context, req Request) (Result, error) {
 		rec.ErrorScope = string(ge.Scope)
 		rec.ErrorCode = ge.Code
 		rec.ErrorMsg = truncate(ge.Message, 1024)
+		rec.ErrorBody = protocol.RecordBody(ge.RawBody)
 	} else {
 		rec.Status = "success"
 		rec.HTTPStatus = result.Status
@@ -488,7 +489,7 @@ func (e *Engine) tryOnce(ctx context.Context, req Request, lp *provider.LoadedPr
 		if sess != nil {
 			sess.Release()
 		}
-		d := retry.Classify(0, nil, nil, err, nil)
+		d := retry.Classify(0, nil, nil, nil, err, nil)
 		d.Err.Scope = protocol.ScopeKey
 		return Result{}, d.Err
 	}
@@ -813,7 +814,8 @@ func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spe
 			if sess != nil {
 				sess.Release()
 			}
-			return Result{}, protocol.NewError(protocol.ClassUpstream, "business_error", msg).WithScope(protocol.ScopeUpstream)
+			return Result{}, protocol.NewError(protocol.ClassUpstream, "business_error", msg).
+				WithScope(protocol.ScopeUpstream).WithRawBody(body)
 		}
 	}
 
@@ -932,11 +934,11 @@ func (e *Engine) classifyStatus(ctx context.Context, sess *jsengine.Session, spe
 		rb, _ := jsengine.ReadCtx(sess)
 		if rb != nil && rb.Error != nil && rb.Error.Code != "" && rb.Error.Code != "upstream_error" {
 			sess.Release()
-			return jsengine.HookErrorToProtocol(rb.Error)
+			return jsengine.HookErrorToProtocol(rb.Error).WithRawBody(body)
 		}
 		sess.Release()
 	}
-	d := retry.Classify(resp.StatusCode, resp.Header, parsed, nil, mapping)
+	d := retry.Classify(resp.StatusCode, resp.Header, parsed, body, nil, mapping)
 	if d.Err.Class == protocol.ClassRate || d.Err.Class == protocol.ClassOverload ||
 		d.Err.Class == protocol.ClassNetwork || d.Err.Class == protocol.ClassTimeout {
 		d.Err.Scope = protocol.ScopeKey

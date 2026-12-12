@@ -268,6 +268,8 @@ export interface RequestRow {
 export interface RequestDetail extends RequestRow {
   instance_id: string
   provider_key_id?: string
+  // The upstream response body of a failed attempt, verbatim.
+  error_body?: string
   units_json?: unknown
   fx_rate?: number | null
   pricing_fx_rate?: number | null
