@@ -194,11 +194,14 @@ func (r *Runner) tryCreate(ctx context.Context, in CreateInput, cand router.Cand
 		ID: jobID, RequestID: rec.ID, RequestCreated: rec.CreatedAt,
 		ProviderID: cand.ProviderID, PluginID: cand.PluginID,
 		ModelID: cand.ModelID, PublicModel: in.PublicModel, ProviderKeyID: key.ID,
-		JobID: "", Status: string(protocol.JobQueued), ReservedMicros: micros,
+		KeyLeaseOwner: lease.Owner,
+		JobID:         "", Status: string(protocol.JobQueued), ReservedMicros: micros,
 		NextPollAt: time.Now(), UserID: in.UserID,
 		BillingState: "reserve", Result: []byte("{}"), Error: []byte("{}"),
 	}
-	job.CtxSnapshot = encodeJobSnapshot(&jobSnapshot{Snapshot: snapshot, Endpoint: ep.NameOrDefault()})
+	job.CtxSnapshot = encodeJobSnapshot(&jobSnapshot{
+		Snapshot: snapshot, Endpoint: ep.NameOrDefault(), BaseURL: spec.BaseURL,
+	})
 	if err := r.cfg.Store.CreateJob(ctx, job); err != nil {
 		r.refund(ctx, in.UserID, in.GatewayKeyID, micros)
 		return nil, true, protocol.NewError(protocol.ClassGateway, "store_error", err.Error())

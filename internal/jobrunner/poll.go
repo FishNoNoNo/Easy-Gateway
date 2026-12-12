@@ -102,6 +102,9 @@ func (r *Runner) workerCtxDoc(job *store.AsyncJob, spec *provider.Spec, model pr
 	if snap := decodeJobSnapshot(job); snap != nil {
 		jsengine.ApplySnapshot(doc, snap.Snapshot)
 	}
+	// The readonly projections describe the provider the task dials, so they
+	// come from the live spec, not from the snapshot's copy of it.
+	r.applyLiveDocs(doc, spec, model)
 	if doc.Async == nil {
 		doc.Async = &jsengine.AsyncDoc{}
 	}
@@ -118,6 +121,28 @@ func (r *Runner) workerCtxDoc(job *store.AsyncJob, spec *provider.Spec, model pr
 		doc.Pricing = pricing
 	}
 	return doc
+}
+
+// applyLiveDocs overwrites the readonly projections with the spec the task
+// actually dials.
+//
+// ApplySnapshot restores ctx.model/ctx.provider from the frozen ctx so a hook
+// sees the same identifiers on every call, and it is right about everything
+// except baseUrl: that one ages. The task now sticks to the base URL recorded
+// at creation (jobSpec), so the projections must carry that same value rather
+// than the snapshot's copy, which stops matching as soon as an operator edits
+// provider.base_url.
+func (r *Runner) applyLiveDocs(doc *jsengine.CtxDoc, spec *provider.Spec, model provider.ModelSpec) {
+	if spec == nil {
+		return
+	}
+	doc.Provider = jsengine.ProviderDoc{
+		ID: spec.ID, BaseURL: spec.BaseURL, Config: doc.Provider.Config,
+	}
+	doc.Model = jsengine.ModelDoc{
+		UpstreamID: model.UpstreamName(), PublicName: model.ID,
+		Kind: string(model.Kind), BaseURL: spec.BaseURL,
+	}
 }
 
 // applyAuth was removed: runStep applies auth to the final call.

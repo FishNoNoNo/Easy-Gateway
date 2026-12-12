@@ -98,12 +98,13 @@ func (r *Runner) OpenTaskCtx(ctx context.Context, job *store.AsyncJob, client *j
 	if !found {
 		return tc
 	}
+	spec := r.jobSpec(ctx, lp, job)
 	sess, err := acquire(lp)
 	if err != nil {
 		r.cfg.Log.Warn("task ctx", "job", job.ID, "err", err)
 		return tc
 	}
-	doc := r.taskCtxDoc(job, model, stage)
+	doc := r.taskCtxDoc(job, spec, model, stage)
 	if client != nil {
 		doc.Client = client
 	}
@@ -111,7 +112,7 @@ func (r *Runner) OpenTaskCtx(ctx context.Context, job *store.AsyncJob, client *j
 		sess.Release()
 		return tc
 	}
-	tc.sess, tc.spec = sess, r.providerSpec(ctx, lp, job.ProviderID)
+	tc.sess, tc.spec = sess, spec
 	return tc
 }
 
@@ -157,11 +158,15 @@ func (tc *TaskCtx) Respond() (any, *protocol.GatewayError) {
 // taskCtxDoc rebuilds a task's ctx for one hook invocation. It carries the
 // frozen create-time ctx plus the live row state, with the stage of the call in
 // flight overriding whatever the snapshot recorded.
-func (r *Runner) taskCtxDoc(job *store.AsyncJob, model provider.ModelSpec, stage string) *jsengine.CtxDoc {
+//
+// spec is the spec the task dials (jobSpec): the readonly projections are taken
+// from it so ctx.model.baseUrl names the host the request actually goes to.
+func (r *Runner) taskCtxDoc(job *store.AsyncJob, spec *provider.Spec, model provider.ModelSpec, stage string) *jsengine.CtxDoc {
 	doc := &jsengine.CtxDoc{Kind: string(model.Kind)}
 	if snap := decodeJobSnapshot(job); snap != nil {
 		jsengine.ApplySnapshot(doc, snap.Snapshot)
 	}
+	r.applyLiveDocs(doc, spec, model)
 	doc.Stage = stage
 	if doc.Async == nil {
 		doc.Async = &jsengine.AsyncDoc{}

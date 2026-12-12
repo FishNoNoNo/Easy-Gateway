@@ -47,7 +47,7 @@ func (r *Runner) Webhook(ctx context.Context, job *store.AsyncJob, cb WebhookCal
 	if !ok || lp.Spec == nil {
 		return false, errors.New("provider not loaded")
 	}
-	spec := r.providerSpec(ctx, lp, job.ProviderID)
+	spec := r.jobSpec(ctx, lp, job)
 	model, found := findModel(spec, job.ModelID)
 	if !found {
 		return false, errors.New("model not declared")
@@ -67,7 +67,7 @@ func (r *Runner) Webhook(ctx context.Context, job *store.AsyncJob, cb WebhookCal
 		return false, ErrWebhookNoHook
 	}
 
-	doc := r.taskCtxDoc(job, model, jsengine.StageCallback)
+	doc := r.taskCtxDoc(job, spec, model, jsengine.StageCallback)
 	doc.TraceID = job.ID
 	doc.RequestID = job.ID
 	doc.Webhook = &jsengine.WebhookDoc{

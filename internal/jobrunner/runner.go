@@ -133,7 +133,7 @@ func (r *Runner) pollOne(parent context.Context, job *store.AsyncJob) {
 		r.terminate(ctx, job, protocol.JobFailed, "provider_gone", "provider no longer loaded")
 		return
 	}
-	spec := r.providerSpec(ctx, lp, job.ProviderID)
+	spec := r.jobSpec(ctx, lp, job)
 	model, found := findModel(spec, job.ModelID)
 	if !found {
 		r.terminate(ctx, job, protocol.JobFailed, "model_gone", "model no longer declared")
@@ -154,7 +154,10 @@ func (r *Runner) pollOne(parent context.Context, job *store.AsyncJob) {
 		return
 	}
 
-	// Heartbeat while the upstream call runs.
+	// Heartbeat while the upstream call runs. It holds both leases the task
+	// depends on: the job row, so no other instance claims it mid-call, and the
+	// provider key's concurrency slot, which was taken at creation and would
+	// otherwise lapse on its TTL while a long task is still using the key.
 	hbCtx, stopHB := context.WithCancel(ctx)
 	go r.heartbeat(hbCtx, job)
 	defer stopHB()
@@ -207,7 +210,16 @@ func (r *Runner) intervalAfter(spec *provider.Spec, attempt int) time.Duration {
 	return d
 }
 
+// heartbeat keeps both leases the task depends on alive: the job row, so no
+// other instance claims it mid-call, and the provider key's concurrency slot,
+// which was taken at creation and would otherwise lapse on its TTL while the
+// task is still using the key.
+//
+// It renews once before waiting for the first tick. The key slot outlives any
+// single poll (many polls per task), so renewing only on a tick would let it
+// lapse between them; renewing on entry means every claim refreshes it.
 func (r *Runner) heartbeat(ctx context.Context, job *store.AsyncJob) {
+	r.renewLeases(ctx, job)
 	t := time.NewTicker(r.cfg.Heartbeat)
 	defer t.Stop()
 	for {
@@ -215,8 +227,20 @@ func (r *Runner) heartbeat(ctx context.Context, job *store.AsyncJob) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			_ = r.cfg.Store.RenewJobLease(ctx, job.ID, r.cfg.InstanceID, r.cfg.LeaseTTL)
+			r.renewLeases(ctx, job)
 		}
+	}
+}
+
+func (r *Runner) renewLeases(ctx context.Context, job *store.AsyncJob) {
+	_ = r.cfg.Store.RenewJobLease(ctx, job.ID, r.cfg.InstanceID, r.cfg.LeaseTTL)
+	if job.ProviderKeyID == "" || r.cfg.Keys == nil {
+		return
+	}
+	// The slot belongs to the instance that created the task, which may not be
+	// this one; renew it under the recorded owner.
+	if err := r.cfg.Keys.RenewLease(ctx, job.ProviderKeyID, job.KeyLeaseOwner); err != nil {
+		r.cfg.Log.Warn("renew key lease", "job", job.ID, "err", err)
 	}
 }
 
@@ -257,6 +281,31 @@ func (r *Runner) providerSpec(ctx context.Context, lp *provider.LoadedProvider, 
 	}
 	overridden := *spec
 	overridden.BaseURL = p.BaseURL
+	return &overridden
+}
+
+// jobSpec resolves the spec a task dials through. It is providerSpec pinned to
+// the base URL recorded when the task was created.
+//
+// A task sticks to the host it started on. Moving it mid-flight - by an
+// operator editing provider.base_url, or by a peer instance resolving a
+// different row - would send the follow-up calls of one task to a second host
+// that has never heard of its upstream id. The frozen ctx already hands hooks
+// that base URL as ctx.model.baseUrl, so this also keeps what the adapter sees
+// and what the gateway dials in agreement.
+func (r *Runner) jobSpec(ctx context.Context, lp *provider.LoadedProvider, job *store.AsyncJob) *provider.Spec {
+	spec := r.providerSpec(ctx, lp, job.ProviderID)
+	if spec == nil {
+		return nil
+	}
+	snap := decodeJobSnapshot(job)
+	if snap == nil || snap.BaseURL == "" {
+		// Tasks created before the base URL was part of the snapshot keep
+		// following the live row.
+		return spec
+	}
+	overridden := *spec
+	overridden.BaseURL = snap.BaseURL
 	return &overridden
 }
 
