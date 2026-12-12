@@ -489,6 +489,112 @@ func TestOverviewScopesToUser(t *testing.T) {
 	}
 }
 
+// TestDashboardAggregates covers the richer dashboard roll-ups: cache ratio,
+// retry counts, latency histogram, modality and error-scope breakdowns, and
+// the tenant ranking.
+func TestDashboardAggregates(t *testing.T) {
+	st := freshStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	since := now.Add(-time.Hour)
+
+	rows := []*Request{
+		{
+			TraceID: "a1", InstanceID: "i", UserID: "u-a", PublicModel: "m1", Kind: "chat",
+			Status: "success", ProviderID: "p1", CreatedAt: now, CostMicros: 100,
+			InputTokens: 1000, OutputTokens: 200, CachedTokens: 600,
+			LatencyMs: 150, TTFBMs: 40, Stream: true, Currency: "USD", BillingState: "settled",
+		},
+		{
+			TraceID: "a2", InstanceID: "i", UserID: "u-a", PublicModel: "m1", Kind: "chat",
+			Status: "error", ProviderID: "p1", ErrorScope: "upstream", ErrorCode: "429",
+			CreatedAt: now, CostMicros: 0, RetryCount: 2, LatencyMs: 1500,
+			Currency: "USD", BillingState: "settled",
+		},
+		{
+			TraceID: "b1", InstanceID: "i", UserID: "u-b", PublicModel: "img", Kind: "image",
+			Status: "success", ProviderID: "p2", CreatedAt: now, CostMicros: 4000,
+			Images: 2, LatencyMs: 8000, Currency: "USD", BillingState: "settled",
+		},
+	}
+	for _, r := range rows {
+		if err := st.InsertRequest(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	agg, err := st.Overview(ctx, since, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agg.Requests != 3 || agg.Failed != 1 || agg.CachedToken != 600 {
+		t.Fatalf("summary totals wrong: %+v", agg)
+	}
+	if agg.StreamRequests != 1 || agg.RetriedRequests != 1 || agg.RetryAttempts != 2 {
+		t.Fatalf("stream/retry roll-up wrong: %+v", agg)
+	}
+	if agg.MaxLatency != 8000 || agg.Images != 2 {
+		t.Fatalf("latency/image roll-up wrong: %+v", agg)
+	}
+
+	hist, err := st.LatencyHistogram(ctx, since, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hist) != len(LatencyBounds)+1 {
+		t.Fatalf("histogram should have one bucket per bound plus the tail, got %d", len(hist))
+	}
+	// 150ms, 1500ms, 8000ms land in the <200, <3000 and <10000 buckets.
+	if hist[0].Count != 1 || hist[3].Count != 1 || hist[4].Count != 1 {
+		t.Fatalf("histogram buckets wrong: %+v", hist)
+	}
+
+	kinds, err := st.KindBreakdown(ctx, since, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKind := map[string]int64{}
+	for _, k := range kinds {
+		byKind[k.Kind] = k.Count
+	}
+	if byKind["chat"] != 2 || byKind["image"] != 1 {
+		t.Fatalf("kind breakdown wrong: %+v", kinds)
+	}
+
+	scopes, err := st.ErrorScopes(ctx, since, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scopes) != 1 || scopes[0].Scope != "upstream" || scopes[0].Count != 1 {
+		t.Fatalf("error scopes wrong: %+v", scopes)
+	}
+
+	providers, err := st.ProviderUsageSince(ctx, since, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(providers) != 2 {
+		t.Fatalf("expected two provider rows, got %+v", providers)
+	}
+
+	users, err := st.TopUserUsage(ctx, since, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(users) != 2 || users[0].UserID != "u-a" || users[0].Count != 2 {
+		t.Fatalf("tenant ranking wrong: %+v", users)
+	}
+
+	// A user scope must narrow every roll-up.
+	mine, err := st.KindBreakdown(ctx, since, "u-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mine) != 1 || mine[0].Kind != "image" {
+		t.Fatalf("kind breakdown ignored the user scope: %+v", mine)
+	}
+}
+
 // TestRequestsPageScopesToUser covers the list endpoint path.
 func TestRequestsPageScopesToUser(t *testing.T) {
 	st := freshStore(t)

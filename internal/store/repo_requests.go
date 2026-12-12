@@ -117,10 +117,24 @@ type RequestAggregate struct {
 	Requests    int64   `json:"requests"`
 	Success     int64   `json:"success"`
 	Failed      int64   `json:"failed"`
+	Pending     int64   `json:"pending"`
 	CostMicros  int64   `json:"cost_micros"`
 	AvgLatency  float64 `json:"avg_latency_ms"`
+	MaxLatency  int64   `json:"max_latency_ms"`
+	AvgTTFB     float64 `json:"avg_ttfb_ms"`
 	InputToken  int64   `json:"input_tokens"`
 	OutputToken int64   `json:"output_tokens"`
+	// CachedToken and CacheWriteToken are subsets of InputToken, not extra
+	// tokens: the cache hit rate is CachedToken / InputToken.
+	CachedToken     int64 `json:"cached_tokens"`
+	CacheWriteToken int64 `json:"cache_write_tokens"`
+	StreamRequests  int64 `json:"stream_requests"`
+	RetriedRequests int64 `json:"retried_requests"`
+	RetryAttempts   int64 `json:"retry_attempts"`
+	Images          int64 `json:"images"`
+	MediaSeconds    float64 `json:"media_seconds"`
+	Chars           int64 `json:"chars"`
+	EstimatedUsage  int64 `json:"estimated_usage"`
 }
 
 // Overview computes totals since a point in time. userID == "" means all users.
@@ -130,10 +144,22 @@ func (s *Store) Overview(ctx context.Context, since time.Time, userID string) (R
 		Select(`count(*) AS requests,
 			COALESCE(sum(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS success,
 			COALESCE(sum(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0) AS failed,
+			COALESCE(sum(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
 			COALESCE(sum(cost_micros), 0) AS cost_micros,
 			COALESCE(avg(latency_ms), 0) AS avg_latency,
+			COALESCE(max(latency_ms), 0) AS max_latency,
+			COALESCE(avg(CASE WHEN ttfb_ms > 0 THEN ttfb_ms END), 0) AS avg_ttfb,
 			COALESCE(sum(input_tokens), 0) AS input_token,
-			COALESCE(sum(output_tokens), 0) AS output_token`).
+			COALESCE(sum(output_tokens), 0) AS output_token,
+			COALESCE(sum(cached_tokens), 0) AS cached_token,
+			COALESCE(sum(cache_write_tokens), 0) AS cache_write_token,
+			COALESCE(sum(CASE WHEN stream THEN 1 ELSE 0 END), 0) AS stream_requests,
+			COALESCE(sum(CASE WHEN retry_count > 0 THEN 1 ELSE 0 END), 0) AS retried_requests,
+			COALESCE(sum(retry_count), 0) AS retry_attempts,
+			COALESCE(sum(images), 0) AS images,
+			COALESCE(sum(duration), 0) AS media_seconds,
+			COALESCE(sum(chars), 0) AS chars,
+			COALESCE(sum(CASE WHEN usage_estimated THEN 1 ELSE 0 END), 0) AS estimated_usage`).
 		Where("created_at >= ?", since)
 	if userID != "" {
 		q = q.Where("user_id = ?", userID)
@@ -142,12 +168,127 @@ func (s *Store) Overview(ctx context.Context, since time.Time, userID string) (R
 	return o, err
 }
 
+// LatencyBucket is one bar of the latency histogram. UpperMs == 0 is the open
+// final bucket (>= the previous bound).
+type LatencyBucket struct {
+	UpperMs int64 `json:"upper_ms"`
+	Count   int64 `json:"count"`
+}
+
+// LatencyBounds are the histogram edges in milliseconds. They are exported so
+// the API and its tests agree on the bucket count.
+var LatencyBounds = []int64{200, 500, 1000, 3000, 10000}
+
+// LatencyHistogram counts requests per latency band. One scan, dialect-neutral.
+func (s *Store) LatencyHistogram(ctx context.Context, since time.Time, userID string) ([]LatencyBucket, error) {
+	var row struct {
+		B0 int64 `gorm:"column:b0"`
+		B1 int64 `gorm:"column:b1"`
+		B2 int64 `gorm:"column:b2"`
+		B3 int64 `gorm:"column:b3"`
+		B4 int64 `gorm:"column:b4"`
+		B5 int64 `gorm:"column:b5"`
+	}
+	sel := `COALESCE(sum(CASE WHEN latency_ms < 200 THEN 1 ELSE 0 END),0) AS b0,
+		COALESCE(sum(CASE WHEN latency_ms >= 200 AND latency_ms < 500 THEN 1 ELSE 0 END),0) AS b1,
+		COALESCE(sum(CASE WHEN latency_ms >= 500 AND latency_ms < 1000 THEN 1 ELSE 0 END),0) AS b2,
+		COALESCE(sum(CASE WHEN latency_ms >= 1000 AND latency_ms < 3000 THEN 1 ELSE 0 END),0) AS b3,
+		COALESCE(sum(CASE WHEN latency_ms >= 3000 AND latency_ms < 10000 THEN 1 ELSE 0 END),0) AS b4,
+		COALESCE(sum(CASE WHEN latency_ms >= 10000 THEN 1 ELSE 0 END),0) AS b5`
+	err := withUser(s.DB.WithContext(ctx).Model(&Request{}).Select(sel).
+		Where("created_at >= ?", since), userID).Scan(&row).Error
+	if err != nil {
+		return nil, err
+	}
+	counts := []int64{row.B0, row.B1, row.B2, row.B3, row.B4, row.B5}
+	out := make([]LatencyBucket, 0, len(counts))
+	for i, n := range counts {
+		upper := int64(0)
+		if i < len(LatencyBounds) {
+			upper = LatencyBounds[i]
+		}
+		out = append(out, LatencyBucket{UpperMs: upper, Count: n})
+	}
+	return out, nil
+}
+
+// KindUsage is one row of the per-modality breakdown.
+type KindUsage struct {
+	Kind         string `json:"kind"`
+	Count        int64  `json:"count"`
+	Errors       int64  `json:"errors"`
+	CostMicros   int64  `json:"cost_micros"`
+	InputTokens  int64  `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
+}
+
+// KindBreakdown aggregates requests by modality.
+func (s *Store) KindBreakdown(ctx context.Context, since time.Time, userID string) ([]KindUsage, error) {
+	out := []KindUsage{}
+	err := withUser(s.DB.WithContext(ctx).Model(&Request{}).
+		Select(`kind, count(*) AS count,
+			COALESCE(sum(CASE WHEN status = 'error' THEN 1 ELSE 0 END),0) AS errors,
+			COALESCE(sum(cost_micros),0) AS cost_micros,
+			COALESCE(sum(input_tokens),0) AS input_tokens,
+			COALESCE(sum(output_tokens),0) AS output_tokens`).
+		Where("created_at >= ?", since), userID).
+		Group("kind").Order("count DESC").Scan(&out).Error
+	return out, err
+}
+
+// ErrorScopeUsage counts failures by where they originated (client, upstream,
+// provider, gateway).
+type ErrorScopeUsage struct {
+	Scope string `json:"scope"`
+	Count int64  `json:"count"`
+}
+
+// ErrorScopes aggregates failed requests by error scope.
+func (s *Store) ErrorScopes(ctx context.Context, since time.Time, userID string) ([]ErrorScopeUsage, error) {
+	out := []ErrorScopeUsage{}
+	err := withUser(s.DB.WithContext(ctx).Model(&Request{}).
+		Select("COALESCE(error_scope,'') AS scope, count(*) AS count").
+		Where("created_at >= ? AND status = 'error'", since), userID).
+		Group("scope").Order("count DESC").Scan(&out).Error
+	return out, err
+}
+
+// UserUsage is one tenant's share of the traffic in a window.
+type UserUsage struct {
+	UserID       string `json:"user_id"`
+	Count        int64  `json:"count"`
+	CostMicros   int64  `json:"cost_micros"`
+	InputTokens  int64  `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
+}
+
+// TopUserUsage returns the busiest tenants. It is only meaningful for the
+// administrator's global view; callers pass no user scope.
+func (s *Store) TopUserUsage(ctx context.Context, since time.Time, limit int) ([]UserUsage, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	out := []UserUsage{}
+	err := s.DB.WithContext(ctx).Model(&Request{}).
+		Select(`user_id, count(*) AS count,
+			COALESCE(sum(cost_micros),0) AS cost_micros,
+			COALESCE(sum(input_tokens),0) AS input_tokens,
+			COALESCE(sum(output_tokens),0) AS output_tokens`).
+		Where("created_at >= ? AND user_id <> ''", since).
+		Group("user_id").Order("count DESC").Limit(limit).
+		Scan(&out).Error
+	return out, err
+}
+
 // Bucket is one point in a time series.
 type Bucket struct {
-	T     time.Time `json:"t"`
-	Count int64     `json:"count"`
-	Cost  int64     `json:"cost_micros"`
-	Error int64     `json:"error"`
+	T            time.Time `json:"t"`
+	Count        int64     `json:"count"`
+	Cost         int64     `json:"cost_micros"`
+	Error        int64     `json:"error"`
+	InputTokens  int64     `json:"input_tokens"`
+	OutputTokens int64     `json:"output_tokens"`
+	AvgLatency   float64   `json:"avg_latency_ms"`
 }
 
 // withUser adds the owner predicate when userID is non-empty.
@@ -184,20 +325,28 @@ func (s *Store) Series(ctx context.Context, since time.Time, byHour bool, userID
 	}
 
 	var rows []struct {
-		T     string `gorm:"column:t"`
-		Count int64  `gorm:"column:n"`
-		Cost  int64  `gorm:"column:c"`
-		Error int64  `gorm:"column:e"`
+		T      string  `gorm:"column:t"`
+		Count  int64   `gorm:"column:n"`
+		Cost   int64   `gorm:"column:c"`
+		Error  int64   `gorm:"column:e"`
+		Input  int64   `gorm:"column:i"`
+		Output int64   `gorm:"column:o"`
+		Lat    float64 `gorm:"column:l"`
 	}
 	sel := fmt.Sprintf(`%s AS t, count(*) AS n, COALESCE(sum(cost_micros),0) AS c,
-		COALESCE(sum(CASE WHEN status = 'error' THEN 1 ELSE 0 END),0) AS e`, expr)
+		COALESCE(sum(CASE WHEN status = 'error' THEN 1 ELSE 0 END),0) AS e,
+		COALESCE(sum(input_tokens),0) AS i, COALESCE(sum(output_tokens),0) AS o,
+		COALESCE(avg(latency_ms),0) AS l`, expr)
 	if s.Dialect == Postgres {
 		// date_trunc returns timestamptz, scanned as a time value.
 		var prs []struct {
-			T     time.Time `gorm:"column:t"`
-			Count int64     `gorm:"column:n"`
-			Cost  int64     `gorm:"column:c"`
-			Error int64     `gorm:"column:e"`
+			T      time.Time `gorm:"column:t"`
+			Count  int64     `gorm:"column:n"`
+			Cost   int64     `gorm:"column:c"`
+			Error  int64     `gorm:"column:e"`
+			Input  int64     `gorm:"column:i"`
+			Output int64     `gorm:"column:o"`
+			Lat    float64   `gorm:"column:l"`
 		}
 		err := withUser(s.DB.WithContext(ctx).Model(&Request{}).Select(sel).
 			Where("created_at >= ?", since), userID).
@@ -208,7 +357,10 @@ func (s *Store) Series(ctx context.Context, since time.Time, byHour bool, userID
 		}
 		out := make([]Bucket, 0, len(prs))
 		for _, r := range prs {
-			out = append(out, Bucket{T: r.T.UTC(), Count: r.Count, Cost: r.Cost, Error: r.Error})
+			out = append(out, Bucket{
+				T: r.T.UTC(), Count: r.Count, Cost: r.Cost, Error: r.Error,
+				InputTokens: r.Input, OutputTokens: r.Output, AvgLatency: r.Lat,
+			})
 		}
 		return out, nil
 	}
@@ -226,7 +378,10 @@ func (s *Store) Series(ctx context.Context, since time.Time, byHour bool, userID
 		if err != nil {
 			continue
 		}
-		out = append(out, Bucket{T: t, Count: r.Count, Cost: r.Cost, Error: r.Error})
+		out = append(out, Bucket{
+			T: t, Count: r.Count, Cost: r.Cost, Error: r.Error,
+			InputTokens: r.Input, OutputTokens: r.Output, AvgLatency: r.Lat,
+		})
 	}
 	return out, nil
 }
@@ -252,11 +407,15 @@ func parseBucketTime(v string) (time.Time, error) {
 	return time.Time{}, lastErr
 }
 
-// ModelUsage is per-model aggregation for the distribution chart.
+// ModelUsage is per-model aggregation for the distribution chart and table.
 type ModelUsage struct {
-	PublicModel string `json:"public_model"`
-	Count       int64  `json:"count"`
-	CostMicros  int64  `json:"cost_micros"`
+	PublicModel string  `json:"public_model"`
+	Count       int64   `json:"count"`
+	Errors      int64   `json:"errors"`
+	CostMicros  int64   `json:"cost_micros"`
+	AvgLatency  float64 `json:"avg_latency_ms"`
+	InputTokens int64   `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
 }
 
 // TopModels returns the busiest models in the window.
@@ -266,7 +425,12 @@ func (s *Store) TopModels(ctx context.Context, since time.Time, limit int, userI
 	}
 	out := []ModelUsage{}
 	err := withUser(s.DB.WithContext(ctx).Model(&Request{}).
-		Select("public_model, count(*) AS count, COALESCE(sum(cost_micros),0) AS cost_micros").
+		Select(`public_model, count(*) AS count,
+			COALESCE(sum(CASE WHEN status = 'error' THEN 1 ELSE 0 END),0) AS errors,
+			COALESCE(sum(cost_micros),0) AS cost_micros,
+			COALESCE(avg(latency_ms),0) AS avg_latency,
+			COALESCE(sum(input_tokens),0) AS input_tokens,
+			COALESCE(sum(output_tokens),0) AS output_tokens`).
 		Where("created_at >= ?", since), userID).
 		Group("public_model").
 		Order("count DESC").Limit(limit).
@@ -274,20 +438,26 @@ func (s *Store) TopModels(ctx context.Context, since time.Time, limit int, userI
 	return out, err
 }
 
-// ProviderUsage is per-provider aggregation for the provider table.
+// ProviderUsage is per-provider aggregation for the dashboard.
 type ProviderUsage struct {
-	ProviderID string `json:"provider_id"`
-	Count      int64  `json:"count"`
-	CostMicros int64  `json:"cost_micros"`
+	ProviderID string  `json:"provider_id"`
+	Count      int64   `json:"count"`
+	Errors     int64   `json:"errors"`
+	CostMicros int64   `json:"cost_micros"`
+	AvgLatency float64 `json:"avg_latency_ms"`
 }
 
-// ProviderUsageSince aggregates requests by provider.
-func (s *Store) ProviderUsageSince(ctx context.Context, since time.Time) ([]ProviderUsage, error) {
-	var out []ProviderUsage
-	err := s.DB.WithContext(ctx).Model(&Request{}).
-		Select("provider_id, count(*) AS count, COALESCE(sum(cost_micros),0) AS cost_micros").
-		Where("created_at >= ? AND provider_id <> ''", since).
-		Group("provider_id").
+// ProviderUsageSince aggregates requests by provider, under a user scope when
+// one is given.
+func (s *Store) ProviderUsageSince(ctx context.Context, since time.Time, userID string) ([]ProviderUsage, error) {
+	out := []ProviderUsage{}
+	err := withUser(s.DB.WithContext(ctx).Model(&Request{}).
+		Select(`provider_id, count(*) AS count,
+			COALESCE(sum(CASE WHEN status = 'error' THEN 1 ELSE 0 END),0) AS errors,
+			COALESCE(sum(cost_micros),0) AS cost_micros,
+			COALESCE(avg(latency_ms),0) AS avg_latency`).
+		Where("created_at >= ? AND provider_id <> ''", since), userID).
+		Group("provider_id").Order("count DESC").
 		Scan(&out).Error
 	return out, err
 }

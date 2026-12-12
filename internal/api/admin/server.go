@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -64,6 +65,8 @@ func (s *Server) Routes(r *gin.Engine) {
 	g.POST("/login", s.LocalOnly(), s.handleLogin)
 	g.POST("/session/refresh", s.handleRefresh)
 	g.POST("/logout", s.handleLogout)
+	// Public deployment facts for the landing page. No tenant data, no keys.
+	g.GET("/public/info", s.handlePublicInfo)
 
 	// Any signed-in user; handlers scope what a non-admin may see.
 	user := g.Group("", s.Authenticated())
@@ -300,14 +303,28 @@ func (s *Server) handleOverview(c *gin.Context) {
 
 	// Non-admins see only their own usage.
 	uid := scopeUserID(sess, c.Request.URL.Query().Get("user_id"))
-	agg, err := s.Store.Overview(c.Request.Context(), since, uid)
+	ctx := c.Request.Context()
+	agg, err := s.Store.Overview(ctx, since, uid)
 	if err != nil {
 		writeErr(c, err)
 		return
 	}
-	series, _ := s.Store.Series(c.Request.Context(), since, byHour, uid)
-	topModels, _ := s.Store.TopModels(c.Request.Context(), since, 5, uid)
-	fails, _ := s.Store.TopFailures(c.Request.Context(), since, 5, uid)
+	series, _ := s.Store.Series(ctx, since, byHour, uid)
+	topModels, _ := s.Store.TopModels(ctx, since, 8, uid)
+	fails, _ := s.Store.TopFailures(ctx, since, 5, uid)
+	kinds, _ := s.Store.KindBreakdown(ctx, since, uid)
+	scopes, _ := s.Store.ErrorScopes(ctx, since, uid)
+	latency, _ := s.Store.LatencyHistogram(ctx, since, uid)
+	// Provider shares describe the deployment's routing: admins only.
+	var providers []store.ProviderUsage
+	if sess.Role == RoleAdmin {
+		providers, _ = s.Store.ProviderUsageSince(ctx, since, uid)
+	}
+	// Tenant ranking is only meaningful across everyone.
+	var users []store.UserUsage
+	if sess.Role == RoleAdmin && uid == "" {
+		users, _ = s.Store.TopUserUsage(ctx, since, 8)
+	}
 	// Encode empty results as [] rather than null.
 	if series == nil {
 		series = []store.Bucket{}
@@ -318,6 +335,21 @@ func (s *Server) handleOverview(c *gin.Context) {
 	if fails == nil {
 		fails = []map[string]any{}
 	}
+	if kinds == nil {
+		kinds = []store.KindUsage{}
+	}
+	if scopes == nil {
+		scopes = []store.ErrorScopeUsage{}
+	}
+	if latency == nil {
+		latency = []store.LatencyBucket{}
+	}
+	if providers == nil {
+		providers = []store.ProviderUsage{}
+	}
+	if users == nil {
+		users = []store.UserUsage{}
+	}
 
 	successRate := 0.0
 	if agg.Requests > 0 {
@@ -327,16 +359,40 @@ func (s *Server) handleOverview(c *gin.Context) {
 	if secs := window.Seconds(); secs > 0 {
 		throughput = float64(agg.Requests) / secs
 	}
+	// Cache hit rate is the cached share of the input context.
+	cacheHitRate := 0.0
+	if agg.InputToken > 0 {
+		cacheHitRate = float64(agg.CachedToken) / float64(agg.InputToken)
+	}
+	// Error rate is its own number so the card never has to derive it.
+	errorRate := 0.0
+	if agg.Requests > 0 {
+		errorRate = float64(agg.Failed) / float64(agg.Requests)
+	}
 
 	writeJSON(c, 200, map[string]any{
 		"range": c.Request.URL.Query().Get("range"),
 		"summary": map[string]any{
 			"requests": agg.Requests, "success": agg.Success, "failed": agg.Failed,
-			"cost_micros": agg.CostMicros, "avg_latency_ms": agg.AvgLatency,
+			"pending": agg.Pending,
+			"cost_micros": agg.CostMicros,
+			"avg_latency_ms": agg.AvgLatency, "max_latency_ms": agg.MaxLatency,
+			"avg_ttfb_ms":  agg.AvgTTFB,
 			"input_tokens": agg.InputToken, "output_tokens": agg.OutputToken,
-			"success_rate": successRate, "throughput_rps": throughput,
+			"cached_tokens": agg.CachedToken, "cache_write_tokens": agg.CacheWriteToken,
+			"stream_requests": agg.StreamRequests,
+			"retried_requests": agg.RetriedRequests, "retry_attempts": agg.RetryAttempts,
+			"images":         agg.Images,
+			"media_seconds":  agg.MediaSeconds,
+			"chars":          agg.Chars,
+			"estimated_usage": agg.EstimatedUsage,
+			"success_rate": successRate, "error_rate": errorRate,
+			"cache_hit_rate": cacheHitRate,
+			"throughput_rps": throughput,
 		},
 		"series": series, "top_models": topModels, "top_failures": fails,
+		"kinds": kinds, "error_scopes": scopes, "latency": latency,
+		"providers": providers, "top_users": users,
 		// Breakers and routing describe the whole deployment: admins only.
 		"breakers": breakersFor(sess, s.Breaker),
 		"routing":  routingFor(sess, s.Router),
@@ -654,6 +710,88 @@ func (s *Server) handleProvider(c *gin.Context) {
 	writeJSON(c, 200, map[string]any{
 		"provider": row, "models": models, "keys": len(keys),
 	})
+}
+
+// InfoVersion is stamped at build time (`-ldflags "-X .../admin.InfoVersion=…"`);
+// an unstamped build reports the development version.
+var InfoVersion = "0.2.0-dev"
+
+// handlePublicInfo serves the facts the landing page needs before sign-in:
+// what the deployment can do and how much it has done. It returns counts,
+// never keys, addresses or per-tenant identities.
+func (s *Server) handlePublicInfo(c *gin.Context) {
+	ctx := c.Request.Context()
+
+	// Catalogue shape. Providers count what is actually configured; models
+	// count distinct client-visible names, because that is what a caller sees.
+	providers, _ := s.Store.ListProviders(ctx)
+	views, _ := s.Store.ListModelViews(ctx, "")
+	enabledProviders := 0
+	for _, p := range providers {
+		if p.Enabled {
+			enabledProviders++
+		}
+	}
+	names := map[string]struct{}{}
+	kinds := map[string]struct{}{}
+	enabledModels := 0
+	for _, v := range views {
+		if v.Enabled && v.ProviderOK {
+			enabledModels++
+			names[strings.ToLower(v.Name)] = struct{}{}
+			kinds[v.Kind] = struct{}{}
+		}
+	}
+
+	// The plugin files on disk are the adapters this deployment can run.
+	plugins, _ := s.Store.ListPlugins(ctx)
+
+	// Traffic totals since the epoch: the landing page says "since boot", not
+	// "today", so an idle test deployment still reads honestly.
+	var totals struct {
+		Requests int64 `gorm:"column:requests"`
+		Users    int64 `gorm:"column:users"`
+		Keys     int64 `gorm:"column:keys"`
+	}
+	_ = s.Store.DB.WithContext(ctx).Model(&store.Request{}).
+		Select("count(*) AS requests, count(DISTINCT user_id) AS users").
+		Scan(&totals).Error
+	_ = s.Store.DB.WithContext(ctx).Model(&store.GatewayKey{}).
+		Where("status = ? AND purpose <> ?", "active", store.KeyPurposePlayground).
+		Count(&totals.Keys).Error
+
+	writeJSON(c, 200, map[string]any{
+		"version":            InfoVersion,
+		"providers":          enabledProviders,
+		"provider_total":     len(providers),
+		"plugins":            len(plugins),
+		"models":             len(names),
+		"model_rows":         enabledModels,
+		"kinds":              len(kinds),
+		"kind_names":         sortedKeys(kinds),
+		"users":              totals.Users,
+		"active_keys":        totals.Keys,
+		"requests_total":     totals.Requests,
+		// The public API surface, in the form a client would call it.
+		"base_path": "/v1",
+		"endpoints": []string{
+			"/v1/chat/completions", "/v1/responses", "/v1/messages",
+			"/v1/messages/count_tokens", "/v1/embeddings",
+			"/v1/audio/speech", "/v1/audio/transcriptions", "/v1/audio/translations",
+			"/v1/images", "/v1/videos", "/v1/rerank", "/v1/moderations",
+			"/v1/models",
+		},
+	})
+}
+
+// sortedKeys returns the map's keys in a stable order.
+func sortedKeys(m map[string]struct{}) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (s *Server) handleModels(c *gin.Context) {
