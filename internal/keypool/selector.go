@@ -78,6 +78,10 @@ func (f modelFilter) allows(modelID string, kind protocol.Kind) bool {
 // Lease is an acquired concurrency slot.
 type Lease struct {
 	KeyID string
+	// Owner is the instance the slot row was written under. A task is created on
+	// one instance and may be polled or settled on another, so whoever ends the
+	// task must release by this value rather than by its own id.
+	Owner string
 	// Release returns the slot. Safe to call more than once.
 	Release func()
 	// Renew extends the DB lease (used by async jobs).
@@ -241,6 +245,7 @@ func (s *Selector) makeLease(k *Key) *Lease {
 	var once sync.Once
 	return &Lease{
 		KeyID: k.ID,
+		Owner: s.instance,
 		Release: func() {
 			if s.store == nil {
 				return // static selector: leases are local no-ops
@@ -260,6 +265,27 @@ func (s *Selector) makeLease(k *Key) *Lease {
 			return s.store.RenewLease(ctx, k.ID, s.instance, s.leaseTTL)
 		},
 	}
+}
+
+// RenewLease extends a slot taken by an earlier call, addressed by the owner it
+// was written under. A task renews the slot it holds from any instance, so it
+// cannot use Lease.Renew on the acquiring instance's behalf.
+func (s *Selector) RenewLease(ctx context.Context, keyID, owner string) error {
+	if s.store == nil || keyID == "" || owner == "" {
+		return nil
+	}
+	return s.store.RenewLease(ctx, keyID, owner, s.leaseTTL)
+}
+
+// ReleaseLease returns a slot taken by an earlier call, addressed by the owner
+// it was written under. It is the cross-instance counterpart of Lease.Release:
+// an instance that never acquired the slot still has to be able to free it when
+// it settles the task.
+func (s *Selector) ReleaseLease(ctx context.Context, keyID, owner string) error {
+	if s.store == nil || keyID == "" || owner == "" {
+		return nil
+	}
+	return s.store.ReleaseLease(ctx, keyID, owner)
 }
 
 // totalKeys counts every cached key for a provider, regardless of state.

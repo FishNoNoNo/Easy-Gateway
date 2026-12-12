@@ -283,8 +283,13 @@ type AsyncJob struct {
 	PluginID       string    `gorm:"size:64" json:"plugin_id"`
 	ModelID        string    `gorm:"size:128;not null" json:"model_id"`
 	// PublicModel is the client-facing name the task was created under.
-	PublicModel   string          `gorm:"size:128;not null;default:''" json:"public_model"`
-	ProviderKeyID string          `gorm:"size:64;not null" json:"provider_key_id"`
+	PublicModel   string `gorm:"size:128;not null;default:''" json:"public_model"`
+	ProviderKeyID string `gorm:"size:64;not null" json:"provider_key_id"`
+	// KeyLeaseOwner is the instance that holds the provider key's concurrency
+	// slot. The slot is taken at creation, but the task may be claimed and
+	// settled by another instance, so the release and the renewals address the
+	// lease row by this value rather than by the caller's own instance id.
+	KeyLeaseOwner string          `gorm:"size:128" json:"key_lease_owner"`
 	JobID         string          `gorm:"size:255;not null" json:"job_id"`
 	Status        string          `gorm:"index;size:16;not null;default:queued" json:"status"`
 	Progress      int             `gorm:"not null;default:0" json:"progress"`

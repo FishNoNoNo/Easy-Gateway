@@ -49,7 +49,7 @@ func (r *Runner) settleTerminal(ctx context.Context, job *store.AsyncJob, spec *
 	if spec == nil || model.ID == "" {
 		if lp, ok := r.cfg.Registry.Get(job.PluginID); ok {
 			if spec == nil {
-				spec = r.providerSpec(ctx, lp, job.ProviderID)
+				spec = r.jobSpec(ctx, lp, job)
 			}
 			if model.ID == "" {
 				if m, found := findModel(spec, job.ModelID); found {
@@ -133,9 +133,13 @@ func (r *Runner) settleTerminal(ctx context.Context, job *store.AsyncJob, spec *
 	}
 	r.finishRequest(ctx, job, actual, quoteFXRate)
 	// Release the key slot held for the task. The row is the source of truth:
-	// any instance may settle, and the lease is keyed by the row's owner.
+	// any instance may settle, so the slot is addressed by the owner recorded at
+	// creation, not by this instance's id.
 	if job.ProviderKeyID != "" && r.cfg.Keys != nil {
-		_ = r.cfg.Store.ReleaseLease(ctx, job.ProviderKeyID, r.cfg.InstanceID)
+		if err := r.cfg.Keys.ReleaseLease(ctx, job.ProviderKeyID, job.KeyLeaseOwner); err != nil {
+			r.cfg.Log.Warn("release key lease", "job", job.ID,
+				"key", job.ProviderKeyID, "owner", job.KeyLeaseOwner, "err", err)
+		}
 	}
 }
 
@@ -165,6 +169,7 @@ func (r *Runner) runSettleHook(ctx context.Context, job *store.AsyncJob, model p
 	if !ok || lp.Spec == nil || !lp.HasHooks {
 		return nil, 0, nil
 	}
+	spec := r.jobSpec(ctx, lp, job)
 	sess := live
 	if sess == nil {
 		s, err := acquire(lp)
@@ -173,7 +178,7 @@ func (r *Runner) runSettleHook(ctx context.Context, job *store.AsyncJob, model p
 		}
 		defer s.Release()
 		sess = s
-		doc := r.taskCtxDoc(job, model, jsengine.StageSettle)
+		doc := r.taskCtxDoc(job, spec, model, jsengine.StageSettle)
 		if err := jsengine.InitSession(sess, doc); err != nil {
 			return nil, 0, nil
 		}
@@ -181,7 +186,6 @@ func (r *Runner) runSettleHook(ctx context.Context, job *store.AsyncJob, model p
 	if pricing := r.pricingDoc(ctx, model); pricing != nil {
 		_ = sess.SetCtxField("pricing", pricing)
 	}
-	spec := r.providerSpec(ctx, lp, job.ProviderID)
 
 	ret, ge := jsengine.CallHook(sess, spec.BaseURL, jsengine.HookBeforeSettle)
 	var reported *protocol.Usage
