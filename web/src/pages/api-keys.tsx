@@ -5,7 +5,6 @@ import { Copy, Plus, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { PageHeader } from '@/components/page-header'
 import { DataTable, type Column } from '@/components/data-table/data-table'
-import { IconButton } from '@/components/common/icon-button'
 import { StatusSwitch } from '@/components/common/status-switch'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -97,19 +96,13 @@ export function ApiKeysPage() {
     },
     {
       key: 'prefix',
-      header: '密钥',
+      // The full key is only ever held at issuance: the row stores nothing but
+      // a hash, so there is deliberately nothing here to copy.
+      header: '密钥前缀',
       cell: (k) => (
-        <div className="flex items-center gap-2">
-          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{k.prefix}…</code>
-          <IconButton
-            variant="ghost"
-            size="icon-sm"
-            label="复制前缀"
-            onClick={() => copy(k.prefix + '…')}
-          >
-            <Copy className="h-3 w-3" />
-          </IconButton>
-        </div>
+        <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs" title="完整密钥只在签发时显示一次">
+          {k.prefix}…
+        </code>
       ),
     },
     {
@@ -167,7 +160,7 @@ export function ApiKeysPage() {
     <div>
       <PageHeader
         title="API 密钥"
-        description="客户端调用网关 /v1 接口时使用的凭证"
+        description="客户端调用网关 /v1 接口时使用的凭证；完整密钥只在签发时显示一次"
         actions={
           <Button size="sm" onClick={() => setCreating(true)}>
             <Plus className="mr-1 h-3.5 w-3.5" />
