@@ -30,6 +30,14 @@ func BuildUpstream(req *protocol.CanonicalRequest, spec *provider.Spec, model pr
 	if err != nil {
 		return nil, protocol.NewError(protocol.ClassInvalidRequest, "invalid_json", "request body is not valid JSON")
 	}
+	// format matching the client: the client's own bytes are already in that
+	// shape, so send them instead of round-tripping through the canonical form.
+	// The round trip is not merely wasteful — it drops fields the canonical
+	// shape has no slot for (store, reasoning, thinking blocks, cache_control).
+	directBody, direct := req.ClientWireBody(ep.FormatOrDefault())
+	if direct {
+		body = directBody
+	}
 
 	out := &UpstreamRequest{
 		URL:     joinPath(spec.BaseURL, ep.Path),
@@ -63,6 +71,16 @@ func BuildUpstream(req *protocol.CanonicalRequest, spec *provider.Spec, model pr
 		out.Body = applyRules(raw, body, rules, modelField, model.UpstreamName())
 		out.Body = applyStreamUsage(out.Body, body, req.Stream, EffectiveBool(model.StreamUsage, ep.StreamUsage))
 	case "anthropic":
+		if direct {
+			// Already a Messages body: only the model field and the declared
+			// rules apply, exactly as for an openai passthrough.
+			b, err := applyDirect(body, rules, model.UpstreamName(), modelField, "anthropic")
+			if err != nil {
+				return nil, err
+			}
+			out.Body = b
+			break
+		}
 		converted, err := ToAnthropicRequest(body, providerModel(spec, model), ep, modelField)
 		if err != nil {
 			return nil, err
@@ -72,10 +90,40 @@ func BuildUpstream(req *protocol.CanonicalRequest, spec *provider.Spec, model pr
 			return nil, protocol.NewError(protocol.ClassAdapter, "anthropic_encode", err.Error())
 		}
 		out.Body = applyRules(raw, converted, rules, modelField, model.UpstreamName())
+	case "responses":
+		if direct {
+			b, err := applyDirect(body, rules, model.UpstreamName(), modelField, "responses")
+			if err != nil {
+				return nil, err
+			}
+			out.Body = b
+			break
+		}
+		converted, err := ToResponsesRequest(body, providerModel(spec, model))
+		if err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(converted)
+		if err != nil {
+			return nil, protocol.NewError(protocol.ClassAdapter, "responses_encode", err.Error())
+		}
+		out.Body = applyRules(raw, converted, rules, modelField, model.UpstreamName())
 	default:
 		return nil, protocol.NewError(protocol.ClassAdapter, "invalid_endpoint", "unknown format "+ep.Format)
 	}
 	return out, nil
+}
+
+// applyDirect rewrites the model field of a body that is already in the target
+// wire shape and applies the declared request rules. The upstream speaks the
+// same protocol, so its model field is the protocol's own; rules.ModelField
+// still wins when an adapter declares one.
+func applyDirect(body map[string]any, r provider.RequestRules, modelName, modelField, format string) ([]byte, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, protocol.NewError(protocol.ClassAdapter, format+"_encode", err.Error())
+	}
+	return applyRules(raw, body, r, orDefault(modelField, "model"), modelName), nil
 }
 
 // applyRules sets the model field, merges defaults (existing keys win), and
@@ -193,6 +241,34 @@ func EffectiveStreamFormat(model provider.ModelSpec, ep provider.Endpoint) strin
 		return ep.StreamFormat
 	}
 	return "sse"
+}
+
+// EndpointsForClient orders a model's endpoints so the ones whose format
+// matches the client's wire protocol are tried first. A matching endpoint needs
+// no conversion at all, which is both the cheapest path and the lossless one
+// (a convert round trip drops fields the canonical shape has no slot for).
+//
+// Endpoints that do not match keep their declared relative order behind the
+// matching ones, so the existing failover chain is preserved. An empty or
+// unknown client format leaves the declaration order untouched.
+func EndpointsForClient(model provider.ModelSpec, clientFormat string) []provider.Endpoint {
+	eps := model.EffectiveEndpoints()
+	if len(eps) < 2 || clientFormat == "" {
+		return eps
+	}
+	matches := make([]provider.Endpoint, 0, len(eps))
+	rest := make([]provider.Endpoint, 0, len(eps))
+	for _, ep := range eps {
+		if ep.FormatOrDefault() == clientFormat {
+			matches = append(matches, ep)
+		} else {
+			rest = append(rest, ep)
+		}
+	}
+	if len(matches) == 0 {
+		return eps
+	}
+	return append(matches, rest...)
 }
 
 // EffectiveBool resolves a *bool override chain.

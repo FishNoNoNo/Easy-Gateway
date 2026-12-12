@@ -9,21 +9,33 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/easy-gateway/easy-gateway/internal/engine"
+	"github.com/easy-gateway/easy-gateway/internal/inbound"
 	"github.com/easy-gateway/easy-gateway/internal/logx"
 	"github.com/easy-gateway/easy-gateway/internal/protocol"
 )
 
 // This file owns the ordinary one-request-one-answer endpoints: chat,
 // embeddings, audio (speech/transcription/translation), moderations, rerank and
-// responses. They all share one path: decode the canonical request, hand it to
-// the engine, write the answer.
+// responses. They all share one path: decode the client body, convert it to the
+// canonical chat shape the engine routes, hand it to the engine, convert the
+// answer back to the client's wire format, write it.
+//
+// A client format is only a presentation layer: routing, hooks and billing all
+// run on the canonical (OpenAI chat) form.
 
-// handleSingle is the entry guard for a synchronous endpoint.
+// handleSingle is the entry guard for a synchronous endpoint in the canonical
+// OpenAI shape.
 func (s *Server) handleSingle(kind protocol.Kind, limit int64) gin.HandlerFunc {
+	return s.handleSingleAs(kind, limit, inbound.OpenAI)
+}
+
+// handleSingleAs is the entry guard for a synchronous endpoint in a specific
+// client format.
+func (s *Server) handleSingleAs(kind protocol.Kind, limit int64, f inbound.Format) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
-		if ge := s.run(c, kind); ge != nil {
-			writeError(c, ge)
+		if ge := s.run(c, kind, f); ge != nil {
+			writeErrorFor(c, ge, f)
 		}
 	}
 }
@@ -31,16 +43,70 @@ func (s *Server) handleSingle(kind protocol.Kind, limit int64) gin.HandlerFunc {
 // handleChat is POST /v1/chat/completions.
 func (s *Server) handleChat(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, s.Limits.JSON)
-	if ge := s.run(c, protocol.KindChat); ge != nil {
+	if ge := s.run(c, protocol.KindChat, inbound.OpenAI); ge != nil {
 		writeError(c, ge)
 	}
 }
 
-// decodeCanonical reads the client body into the canonical request.
-func decodeCanonical(c *gin.Context, kind protocol.Kind) (*protocol.CanonicalRequest, *protocol.GatewayError) {
+// handleResponses is POST /v1/responses: the OpenAI Responses API used by Codex.
+// The request is converted to chat and the answer back to Responses.
+func (s *Server) handleResponses(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, s.Limits.JSON)
+	if ge := s.run(c, protocol.KindChat, inbound.Responses); ge != nil {
+		writeErrorFor(c, ge, inbound.Responses)
+	}
+}
+
+// handleMessages is POST /v1/messages: the Anthropic Messages API used by the
+// official Anthropic SDKs and Claude Code.
+func (s *Server) handleMessages(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, s.Limits.JSON)
+	if ge := s.run(c, protocol.KindChat, inbound.Anthropic); ge != nil {
+		writeErrorFor(c, ge, inbound.Anthropic)
+	}
+}
+
+// handleCountTokens is POST /v1/messages/count_tokens. Tokens are estimated
+// locally: the gateway has no tokenizer and does not spend an upstream call on
+// a count.
+func (s *Server) handleCountTokens(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, s.Limits.JSON)
+	if _, ge := s.authenticate(c); ge != nil {
+		writeErrorFor(c, ge, inbound.Anthropic)
+		return
+	}
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		writeErrorFor(c, protocol.NewError(protocol.ClassInvalidRequest, "body_read", err.Error()), inbound.Anthropic)
+		return
+	}
+	var in map[string]any
+	if err := json.Unmarshal(body, &in); err != nil {
+		writeErrorFor(c, protocol.NewError(protocol.ClassInvalidRequest, "invalid_json", "request body must be JSON"), inbound.Anthropic)
+		return
+	}
+	writeJSON(c, 200, map[string]any{"input_tokens": inbound.EstimateAnthropicTokens(in)})
+}
+
+// decodeCanonical reads the client body into the canonical request. A non-openai
+// format is converted first, so the engine and adapters only ever see the
+// canonical chat body.
+func decodeCanonical(c *gin.Context, kind protocol.Kind, f inbound.Format) (*protocol.CanonicalRequest, *protocol.GatewayError) {
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
 		return nil, protocol.NewError(protocol.ClassInvalidRequest, "body_read", err.Error())
+	}
+	// Keep the client's own bytes before conversion: an endpoint that speaks
+	// the same protocol sends them directly, preserving fields the canonical
+	// shape would drop.
+	var clientBody []byte
+	if f.NeedsConversion() {
+		clientBody = append([]byte(nil), body...)
+		converted, cerr := inbound.ConvertRequest(body, f)
+		if cerr != nil {
+			return nil, protocol.NewError(protocol.ClassInvalidRequest, "invalid_request", cerr.Error())
+		}
+		body = converted
 	}
 	var probe struct {
 		Model  string `json:"model"`
@@ -54,6 +120,7 @@ func decodeCanonical(c *gin.Context, kind protocol.Kind) (*protocol.CanonicalReq
 	}
 	req := &protocol.CanonicalRequest{
 		Model: probe.Model, Kind: kind, Stream: probe.Stream,
+		ClientFormat: string(f), ClientBody: clientBody,
 		Method: c.Request.Method, Path: c.Request.URL.Path,
 		Headers: c.Request.Header.Clone(), Query: c.Request.URL.Query(),
 	}
@@ -62,12 +129,12 @@ func decodeCanonical(c *gin.Context, kind protocol.Kind) (*protocol.CanonicalReq
 }
 
 // run authenticates and dispatches one synchronous request.
-func (s *Server) run(c *gin.Context, kind protocol.Kind) *protocol.GatewayError {
+func (s *Server) run(c *gin.Context, kind protocol.Kind, f inbound.Format) *protocol.GatewayError {
 	auth, ge := s.authenticate(c)
 	if ge != nil {
 		return ge
 	}
-	req, ge := decodeCanonical(c, kind)
+	req, ge := decodeCanonical(c, kind, f)
 	if ge != nil {
 		return ge
 	}
@@ -84,6 +151,14 @@ func (s *Server) run(c *gin.Context, kind protocol.Kind) *protocol.GatewayError 
 			deadline = time.Now().Add(time.Duration(ms) * time.Millisecond)
 		}
 	}
+	// Anthropic's message_start must carry input_tokens before any upstream
+	// usage frame arrives; estimate from the canonical body as the hint. Only
+	// the Anthropic converter reads it, so skip the work otherwise.
+	var inputHint int64
+	if f == inbound.Anthropic {
+		inputHint = inbound.EstimateTokens(req.RawBody)
+	}
+
 	res, err := s.Engine.Do(ctx, engine.Request{
 		TraceID: traceID, UserID: auth.UserID, GatewayKeyID: auth.KeyID,
 		Req: req, Stream: req.Stream, Deadline: deadline,
@@ -93,9 +168,20 @@ func (s *Server) run(c *gin.Context, kind protocol.Kind) *protocol.GatewayError 
 	if err != nil {
 		return protocol.AsGateway(err, "request_failed")
 	}
+	// A same-format answer is already in the client's wire format; converting it
+	// again would re-render (and lose) what the upstream sent.
+	convert := f.NeedsConversion() && res.NativeClientFormat == ""
 	if res.Stream != nil {
+		if convert {
+			res.Stream = inbound.ConvertStream(res.Stream, f, req.Model, inputHint)
+		}
 		writeStream(c, res)
 		return nil
+	}
+	if convert {
+		if converted, cerr := inbound.ConvertResponse(res.Body, f, req.Model); cerr == nil {
+			res.Body = converted
+		}
 	}
 	for k, v := range res.Header {
 		if len(v) > 0 {

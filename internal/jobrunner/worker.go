@@ -19,12 +19,16 @@ import (
 )
 
 // callSpec is one prepared upstream call.
+// callSpec is one upstream call to make.
 type callSpec struct {
 	URL     string
 	Method  string
 	Headers map[string]string
 	Query   map[string]string
 	Body    []byte
+	// Format is the wire shape Body is in: the endpoint's declared format. The
+	// worker carries it so ctx.request.format stays truthful on create/poll.
+	Format string
 }
 
 // stepResult is what one upstream step produced, after afterRequestUpstream.
@@ -163,6 +167,7 @@ func (r *Runner) runStep(ctx context.Context, lp *provider.LoadedProvider, spec 
 		reqDoc := jsengine.RequestDoc{
 			URL: call.URL, BaseURL: spec.BaseURL, Method: call.Method,
 			Headers: call.Headers, Query: call.Query, Body: bodyOf(call.Body),
+			Format: call.Format,
 		}
 		if err := sess.SetCtxField("request", reqDoc); err != nil {
 			return nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_request", err.Error())
@@ -306,7 +311,10 @@ func (r *Runner) applyAuth(ctx context.Context, spec *provider.Spec, key *keypoo
 // model that declares only an asyncJob sends it to asyncJob.create.path: there
 // is no endpoint to derive the address from.
 func (r *Runner) createCall(spec *provider.Spec, model provider.ModelSpec, ep provider.Endpoint, snap *jsengine.Snapshot) *callSpec {
-	call := &callSpec{Method: "POST", Headers: map[string]string{}, Query: map[string]string{}}
+	call := &callSpec{
+		Method: "POST", Headers: map[string]string{}, Query: map[string]string{},
+		Format: ep.FormatOrDefault(),
+	}
 	body := snap.Body
 	if body == nil {
 		body = bodyOf([]byte(snap.RawBody))
@@ -314,7 +322,10 @@ func (r *Runner) createCall(spec *provider.Spec, model provider.ModelSpec, ep pr
 	raw, _ := json.Marshal(body)
 
 	if len(model.Endpoints) > 0 {
-		req := &protocol.CanonicalRequest{}
+		req := &protocol.CanonicalRequest{
+			ClientFormat: snap.ClientFormat,
+			ClientBody:   []byte(snap.ClientBody),
+		}
 		req.SetRawBody(raw)
 		if up, err := endpoint.BuildUpstream(req, spec, model, ep); err == nil {
 			call.URL, call.Method = up.URL, up.Method
@@ -346,6 +357,7 @@ func (r *Runner) pollCall(spec *provider.Spec, model provider.ModelSpec, ep prov
 	call := &callSpec{
 		URL: joinURL(spec.BaseURL, path), Method: "GET",
 		Headers: map[string]string{}, Query: map[string]string{},
+		Format: ep.FormatOrDefault(),
 	}
 	mergeStaticHeaders(call, spec, model, ep)
 	return call

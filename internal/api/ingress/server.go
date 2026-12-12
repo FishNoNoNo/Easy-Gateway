@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -50,7 +51,10 @@ func (s *Server) Routes(r *gin.Engine) {
 
 	// Request/response kinds (single.go).
 	v1.POST("/chat/completions", s.handleChat)
-	v1.POST("/responses", s.handleSingle(protocol.KindChat, s.Limits.JSON))
+	v1.POST("/responses", s.handleResponses)
+	// Anthropic Messages API: the official SDKs and Claude Code call this.
+	v1.POST("/messages", s.handleMessages)
+	v1.POST("/messages/count_tokens", s.handleCountTokens)
 	v1.POST("/embeddings", s.handleSingle(protocol.KindEmbedding, s.Limits.JSON))
 	v1.POST("/audio/speech", s.handleSingle(protocol.KindSpeech, s.Limits.JSON))
 	v1.POST("/audio/transcriptions", s.handleSingle(protocol.KindTranscription, s.Limits.Multipart))
@@ -79,7 +83,7 @@ type Auth struct {
 }
 
 func (s *Server) authenticate(c *gin.Context) (*Auth, *protocol.GatewayError) {
-	token, ok := secure.SplitBearer(c.Request.Header.Get("Authorization"))
+	token, ok := s.gatewayToken(c)
 	if !ok {
 		return nil, protocol.NewError(protocol.ClassAuth, "missing_api_key", "missing bearer token").WithStatus(401)
 	}
@@ -108,6 +112,20 @@ func (s *Server) authenticate(c *gin.Context) (*Auth, *protocol.GatewayError) {
 		c.Request.Header.Del(secure.TestKeyHeader)
 	}
 	return &Auth{UserID: k.UserID, KeyID: k.ID}, nil
+}
+
+// gatewayToken resolves the caller's gateway key from either credential the
+// ecosystem uses: `Authorization: Bearer sk-eg-...` (OpenAI clients) or
+// `x-api-key: sk-eg-...` (Anthropic clients such as Claude Code). Both carry the
+// same kind of key, so either header authenticates the same way.
+func (s *Server) gatewayToken(c *gin.Context) (string, bool) {
+	if tok, ok := secure.SplitBearer(c.Request.Header.Get("Authorization")); ok {
+		return tok, true
+	}
+	if tok := strings.TrimSpace(c.Request.Header.Get("x-api-key")); tok != "" {
+		return tok, true
+	}
+	return "", false
 }
 
 // newTraceID mints a trace id for a request without one.

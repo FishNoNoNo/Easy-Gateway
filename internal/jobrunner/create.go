@@ -150,9 +150,11 @@ func (r *Runner) tryCreate(ctx context.Context, in CreateInput, cand router.Cand
 		snapshot = &jsengine.Snapshot{
 			Kind: string(in.Req.Kind), Stage: jsengine.StageCreate,
 			RawBody: string(in.Req.RawBody), RawHeaders: headerMap(in.Req.Headers),
+			ClientBody: string(in.Req.ClientBody), ClientFormat: in.Req.ClientFormat,
 			Client: &jsengine.ClientDoc{
 				Method: in.Req.Method, Path: in.Req.Path,
 				Query: valueMap(in.Req.Query), Headers: headerMap(in.Req.Headers),
+				Format: in.Req.ClientFormat,
 			},
 		}
 		snapshot.Body = bodyOf(in.Req.RawBody)
@@ -230,10 +232,12 @@ func (r *Runner) createDoc(in CreateInput, spec *provider.Spec, model provider.M
 		Pricing:    map[string]any{},
 		RawBody:    string(in.Req.RawBody),
 		RawHeaders: headerMap(in.Req.Headers),
-		Async:      &jsengine.AsyncDoc{CallbackURL: r.callbackURL(jobID)},
+		ClientBody: string(in.Req.ClientBody), ClientFormat: in.Req.ClientFormat,
+		Async: &jsengine.AsyncDoc{CallbackURL: r.callbackURL(jobID)},
 		Client: &jsengine.ClientDoc{
 			Method: in.Req.Method, Path: in.Req.Path,
 			Query: valueMap(in.Req.Query), Headers: headerMap(in.Req.Headers),
+			Format: in.Req.ClientFormat,
 		},
 	}
 	if pricing := r.pricingDoc(context.Background(), model); pricing != nil {
@@ -252,6 +256,7 @@ func (r *Runner) skeletonDoc(in CreateInput, spec *provider.Spec, model provider
 	return jsengine.RequestDoc{
 		URL: up.URL, BaseURL: spec.BaseURL, Method: up.Method,
 		Headers: up.Headers, Query: up.Query, Body: bodyOf(up.Body),
+		Format: ep.FormatOrDefault(),
 	}
 }
 

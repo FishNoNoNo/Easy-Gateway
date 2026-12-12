@@ -216,6 +216,11 @@ declare interface RequestSlot {
   query: Record<string, string>
   /** 序列化前的对象；multipart / 二进制由 Go 处理 */
   body: any
+  /**
+   * body 实际所属的线格式：openai | anthropic | responses。
+   * 等于当前端点的 format；钩子据此判断自己拿到的是哪种形状，不必猜字段名。
+   */
+  readonly format: 'openai' | 'anthropic' | 'responses'
 }
 
 declare interface ResponseSlot {
@@ -333,7 +338,14 @@ declare interface Ctx {
   readonly rawBody: string
   readonly rawHeaders: Record<string, string>
   // 客户端这次调用的公开请求；响应侧钩子据此区分创建 / 状态查询 / 取产物
-  readonly client: { method: string; path: string; query: Record<string, string>; headers: Record<string, string> }
+  readonly client: {
+    method: string
+    path: string
+    query: Record<string, string>
+    headers: Record<string, string>
+    /** 客户端入站协议：openai（含 /v1/chat/completions）| anthropic（/v1/messages）| responses（/v1/responses） */
+    format: 'openai' | 'anthropic' | 'responses'
+  }
   // 网关侧的任务对象（只读）：id / model / status / progress / result / createdAt。
   readonly task?: TaskSlot
   readonly pricing?: ResolvedPricing
@@ -466,8 +478,13 @@ declare interface ModelSpec {
 }
 
 declare interface Endpoint {
-  /** 协议形状。省略 = openai 字节透传；'anthropic' = Go 原生转换（仅 kind: 'chat'） */
-  format?: 'openai' | 'anthropic'
+  /**
+   * 上游协议形状。省略 = openai 字节透传。
+   * 'anthropic' = Go 原生 Messages ⇄ chat 转换；'responses' = Go 原生 Responses ⇄ chat 转换。
+   * 两者都仅对 kind: 'chat' 有意义。
+   * 运行时若客户端协议与某个端点的 format 相同，该端点会被优先尝试（零转换）。
+   */
+  format?: 'openai' | 'anthropic' | 'responses'
   /** 相对 baseUrl 的路径，原样拼接 */
   path: string
   method?: string

@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/easy-gateway/easy-gateway/internal/engine"
+	"github.com/easy-gateway/easy-gateway/internal/inbound"
 	"github.com/easy-gateway/easy-gateway/internal/logx"
 	"github.com/easy-gateway/easy-gateway/internal/protocol"
 	"github.com/easy-gateway/easy-gateway/internal/provider"
@@ -106,6 +107,14 @@ func writeJSON(c *gin.Context, status int, v any) {
 }
 
 func writeError(c *gin.Context, ge *protocol.GatewayError) {
+	writeErrorFor(c, ge, inbound.OpenAI)
+}
+
+// writeErrorFor renders an error in the client's wire format. The status is
+// unchanged; only the envelope differs, because an Anthropic or Responses client
+// decodes a different error shape and would treat an OpenAI envelope as a
+// malformed answer rather than an error.
+func writeErrorFor(c *gin.Context, ge *protocol.GatewayError, f inbound.Format) {
 	if ge == nil {
 		ge = protocol.NewError(protocol.ClassGateway, "internal", "internal error")
 	}
@@ -116,9 +125,26 @@ func writeError(c *gin.Context, ge *protocol.GatewayError) {
 	if status == 429 || ge.Class == protocol.ClassRate {
 		c.Header("Retry-After", "1")
 	}
-	writeJSON(c, status, protocol.ErrorBody{Error: protocol.ErrorDetail{
-		Message: ge.Message, Type: protocol.ErrorTypeFor(ge.Class), Code: ge.Code,
-	}})
+	switch f {
+	case inbound.Anthropic:
+		writeJSON(c, status, map[string]any{
+			"type": "error",
+			"error": map[string]any{
+				"type": inbound.AnthropicErrorType(ge.Class), "message": ge.Message,
+			},
+		})
+	case inbound.Responses:
+		writeJSON(c, status, map[string]any{
+			"error": map[string]any{
+				"type": protocol.ErrorTypeFor(ge.Class), "code": ge.Code,
+				"message": ge.Message, "param": nil,
+			},
+		})
+	default:
+		writeJSON(c, status, protocol.ErrorBody{Error: protocol.ErrorDetail{
+			Message: ge.Message, Type: protocol.ErrorTypeFor(ge.Class), Code: ge.Code,
+		}})
+	}
 }
 
 func capsMap(c *provider.Caps) map[string]bool {

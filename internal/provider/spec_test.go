@@ -104,6 +104,29 @@ func TestValidateAnthropicFormatOnlyForChat(t *testing.T) {
 	}
 }
 
+func TestValidateResponsesFormatOnlyForChat(t *testing.T) {
+	// responses converts the Responses API ⇄ chat completions; like anthropic
+	// it has no meaning for a non-chat kind.
+	ok := &Spec{APIVersion: 1, ID: "x", Name: "X", BaseURL: "https://e.com",
+		Models: []ModelSpec{{
+			ID: "m", Kind: "chat",
+			Endpoints: []Endpoint{{Format: "responses", Path: "/v1/responses"}},
+			Pricing:   &Pricing{},
+		}}}
+	if errs := Validate(ok); len(errs) > 0 {
+		t.Fatalf("responses on chat must validate, got %v", errs)
+	}
+	bad := &Spec{APIVersion: 1, ID: "x", Name: "X", BaseURL: "https://e.com",
+		Models: []ModelSpec{{
+			ID: "m", Kind: "image",
+			Endpoints: []Endpoint{{Format: "responses", Path: "/v1/responses"}},
+			Pricing:   &Pricing{},
+		}}}
+	if errs := Validate(bad); !hasCode(errs, "invalid_endpoint") {
+		t.Fatalf("expected invalid_endpoint, got %v", errs)
+	}
+}
+
 func TestValidateEndpointPath(t *testing.T) {
 	s := &Spec{APIVersion: 1, ID: "x", Name: "X", BaseURL: "https://e.com",
 		Models: []ModelSpec{{

@@ -69,8 +69,11 @@ var droppedRequestHeaders = map[string]bool{
 	"host":                true,
 	"accept-encoding":     true,
 	"authorization":       true,
-	"cookie":              true,
-	"idempotency-key":     true,
+	// x-api-key is the gateway credential when an Anthropic client presents
+	// it; an adapter that needs it upstream declares its own value via auth.
+	"x-api-key":       true,
+	"cookie":          true,
+	"idempotency-key": true,
 }
 
 // ForwardClientHeaders selects the client headers that may reach the upstream.

@@ -235,10 +235,12 @@ DSN 注意事项：
 
 ## HTTP 接口
 
-对外仅暴露 OpenAI 官方路径。
+对外暴露 OpenAI 官方路径，另有 Anthropic Messages 入口。鉴权支持两种等价写法：
+`Authorization: Bearer sk-eg-...`，或 Anthropic 客户端使用的 `x-api-key: sk-eg-...`。
 
 ```text
 POST /v1/chat/completions        POST /v1/responses
+POST /v1/messages                POST /v1/messages/count_tokens
 POST /v1/embeddings              POST /v1/images
 GET  /v1/images/{id}
 POST /v1/images/edits            POST /v1/audio/speech
@@ -248,6 +250,11 @@ POST /v1/moderations             POST /v1/rerank
 GET  /v1/models                  GET  /v1/models/{model...}
 POST /v1/raw/{provider}/{path...}
 ```
+
+三条 chat 入口（`/v1/chat/completions`、`/v1/responses`、`/v1/messages`）共用同一条 canonical 管道：
+入站格式只决定**进来时怎么解析、出去时怎么渲染**，路由、钩子、计费与重试都只看见 OpenAI chat 形状。
+因此 OpenAI chat 形状的上游即可服务 Anthropic（Claude Code）与 Responses（Codex）客户端，
+无需上游本身支持这两种协议。
 
 `/v1/images` 与 `/v1/videos` 是同一套任务入口：适配器声明异步时返回任务对象，
 客户端用 `{id}` 查询，产物地址在任务对象的 `result` 数组里；没声明时一次请求直接返回上游响应。

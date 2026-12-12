@@ -132,6 +132,25 @@ func (s *AnthropicSSE) Handle(event string, data []byte) (out [][]byte, done boo
 	return nil, false, nil
 }
 
+// StreamConverter turns one upstream SSE event into canonical (OpenAI chat
+// chunk) frames. done reports that the upstream stream reached its end.
+type StreamConverter interface {
+	Handle(event string, data []byte) (out [][]byte, done bool, err error)
+	Usage() protocol.Usage
+}
+
+// NewStreamConverter returns the converter for an upstream format, or nil when
+// the format is openai and its frames pass through unchanged.
+func NewStreamConverter(format, model string) StreamConverter {
+	switch format {
+	case "anthropic":
+		return NewAnthropicSSE(model)
+	case "responses":
+		return NewResponsesSSE(model)
+	}
+	return nil
+}
+
 // Usage returns the accumulated usage.
 func (s *AnthropicSSE) Usage() protocol.Usage { return s.usage }
 
@@ -207,6 +226,8 @@ func ParseResponse(format string, model provider.ModelSpec, status int, header m
 			}
 		}
 		return resp, u, nil
+	case "responses":
+		return ParseResponsesResponse(body, model)
 	default:
 		// openai passthrough: parse only to extract usage if present.
 		var resp any

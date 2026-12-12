@@ -58,7 +58,12 @@ func (e *Engine) handleStream(ctx context.Context, cancel context.CancelFunc, re
 	}
 
 	go e.streamLoop(ctx, cancel, req, spec, cand, ep, resp, sess, rec, costs, ch)
-	return Result{Status: resp.StatusCode, Header: http.Header{"Content-Type": {"text/event-stream"}}, Stream: ch}
+	res := Result{Status: resp.StatusCode, Header: http.Header{"Content-Type": {"text/event-stream"}}, Stream: ch}
+	if f := ep.FormatOrDefault(); f != "openai" && f == req.Req.ClientFormat {
+		// Frames pass through untouched, so they are already native to the client.
+		res.NativeClientFormat = f
+	}
+	return res
 }
 
 func geStatus(err error) int {
@@ -86,9 +91,26 @@ func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4<<20)
 
-	var converter *endpoint.AnthropicSSE
-	if ep.FormatOrDefault() == "anthropic" {
-		converter = endpoint.NewAnthropicSSE(cand.Model.UpstreamName())
+	// A same-format request streams the upstream's native frames straight to
+	// the client: converting them to canonical chat and back would lose fields
+	// the canonical chunk shape has no slot for.
+	converter := endpoint.NewStreamConverter(ep.FormatOrDefault(), cand.Model.UpstreamName())
+	if ep.FormatOrDefault() == req.Req.ClientFormat {
+		converter = nil
+	}
+	// A converted stream reports usage through the converter, not a scannable
+	// frame. Capture it on every exit, so an upstream that closes without its
+	// terminal event still bills what it streamed.
+	if converter != nil {
+		defer func() {
+			if u := converter.Usage(); u.Input != 0 || u.Output != 0 {
+				costs.usage.Input = u.Input
+				costs.usage.Output = u.Output
+				costs.usage.Cached = u.Cached
+				costs.usage.CacheWrite = u.CacheWrite
+				costs.usage.Reasoning = u.Reasoning
+			}
+		}()
 	}
 
 	// TTFB is measured from Do(), not from here: by the time the headers are
@@ -101,9 +123,12 @@ func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req 
 	heartbeat := time.NewTicker(e.cfg.Heartbeat)
 	defer heartbeat.Stop()
 
-	// Passthrough usage is scanned when the adapter declares streamUsage.
+	// Passthrough usage is scanned when the adapter declares streamUsage. A
+	// same-format stream is native to the client, so its usage also has to be
+	// scanned — nothing converted it into a canonical frame first.
 	usagePath := endpoint.EffectiveUsagePath(cand.Model, ep)
-	scanUsage := endpoint.EffectiveBool(cand.Model.StreamUsage, ep.StreamUsage)
+	scanUsage := endpoint.EffectiveBool(cand.Model.StreamUsage, ep.StreamUsage) ||
+		(ep.FormatOrDefault() == req.Req.ClientFormat && ep.FormatOrDefault() != "openai")
 
 	frames := make(chan sseFrame, 16)
 	go readSSE(ctx, scanner, frames)
@@ -146,7 +171,6 @@ func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req 
 					out <- protocol.StreamEvent{Data: o}
 				}
 				if done {
-					costs.usage.Add(converter.Usage())
 					return
 				}
 				continue
@@ -204,12 +228,42 @@ func (e *Engine) maybeScanUsage(data []byte, path *provider.UsagePath, costs *co
 		// Anthropic's message_delta puts usage flat on the event.
 		v, _ = doc["usage"]
 	}
+	if v == nil {
+		// Anthropic's message_start nests it under message.usage.
+		if msg, ok := doc["message"].(map[string]any); ok {
+			v = msg["usage"]
+		}
+	}
+	// Responses puts it one level down on response.completed.
+	if v == nil {
+		if resp, ok := doc["response"].(map[string]any); ok {
+			v = resp["usage"]
+		}
+	}
 	um, ok := v.(map[string]any)
 	if !ok || um == nil {
 		return
 	}
 	var u protocol.Usage
-	mergeUsage(&u, um)
+	switch {
+	case hasKey(um, "prompt_tokens"):
+		// OpenAI chat: the canvas default.
+		mergeUsage(&u, um)
+	case hasKey(um, "cache_read_input_tokens"), hasKey(um, "cache_creation_input_tokens"):
+		// Anthropic: cache tokens are reported outside input_tokens, and the
+		// canonical Usage counts them as part of Input.
+		u.Output = intField(um, "output_tokens")
+		u.Cached = intField(um, "cache_read_input_tokens")
+		u.CacheWrite = intField(um, "cache_creation_input_tokens")
+		u.Input = intField(um, "input_tokens") + u.Cached + u.CacheWrite
+	default:
+		// Responses names the same counters input_tokens/output_tokens.
+		u.Input = intField(um, "input_tokens")
+		u.Output = intField(um, "output_tokens")
+		if d, ok := um["input_tokens_details"].(map[string]any); ok {
+			u.Cached = intField(d, "cached_tokens")
+		}
+	}
 	if u.Input == 0 && u.Output == 0 {
 		return
 	}
@@ -219,6 +273,26 @@ func (e *Engine) maybeScanUsage(data []byte, path *provider.UsagePath, costs *co
 	costs.usage.Cached = u.Cached
 	costs.usage.CacheWrite = u.CacheWrite
 	costs.usage.Reasoning = u.Reasoning
+}
+
+// hasKey reports whether m has a non-nil entry for key.
+func hasKey(m map[string]any, key string) bool {
+	v, ok := m[key]
+	return ok && v != nil
+}
+
+// intField reads an integer-ish JSON number from a map.
+func intField(m map[string]any, key string) int64 {
+	switch v := m[key].(type) {
+	case float64:
+		return int64(v)
+	case int64:
+		return v
+	case json.Number:
+		n, _ := v.Int64()
+		return n
+	}
+	return 0
 }
 
 // finishStream persists the final state of a streaming request once TTFB,

@@ -116,6 +116,11 @@ type Result struct {
 	Header http.Header
 	Body   []byte
 	Stream <-chan protocol.StreamEvent
+	// NativeClientFormat is set when the answer is already in the client's own
+	// wire format: the chosen endpoint speaks the same protocol the client does,
+	// so the body (or stream) came through untouched and the ingress layer must
+	// not convert it again. An empty value means the answer is canonical.
+	NativeClientFormat string
 }
 
 // Do runs the full request lifecycle. Retries all happen before the first
@@ -296,7 +301,9 @@ func (e *Engine) attemptChain(ctx context.Context, req Request, res *router.Reso
 			break
 		}
 		lp, _ := e.cfg.Registry.Get(cand.PluginID)
-		endpoints := cand.Model.EffectiveEndpoints()
+		// Same-protocol endpoints come first: a matching format needs no
+		// conversion, which is both faster and lossless.
+		endpoints := endpoint.EndpointsForClient(cand.Model, req.Req.ClientFormat)
 		if len(endpoints) == 0 {
 			lastErr = protocol.NewError(protocol.ClassAdapter, "no_endpoint", "model has no endpoint and no hooks")
 			continue
@@ -339,7 +346,7 @@ func (e *Engine) tryTarget(ctx context.Context, req Request, lp *provider.Loaded
 		spec = &overridden
 	}
 	var lastGe *protocol.GatewayError
-	totalEndpoints := len(cand.Model.EffectiveEndpoints())
+	totalEndpoints := len(endpoint.EndpointsForClient(cand.Model, req.Req.ClientFormat))
 	for {
 		if !budget.CanAttempt() {
 			if lastGe != nil {
@@ -528,7 +535,7 @@ func (e *Engine) tryOnce(ctx context.Context, req Request, lp *provider.LoadedPr
 	if resp.StatusCode/100 != 2 {
 		return Result{}, e.classifyStatus(ctx, sess, spec, resp, body)
 	}
-	res, hge := e.handleBuffered(ctx, sess, spec, cand, ep, resp, body, rec, costs)
+	res, hge := e.handleBuffered(ctx, req, sess, spec, cand, ep, resp, body, rec, costs)
 	// A successful response owns the hold past this function: finalize settles
 	// it.
 	if hge == nil {
@@ -563,7 +570,7 @@ func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedP
 	doc.Stage = jsengine.StageSync
 	body, _ := req.Req.Body()
 	doc.Body = body
-	doc.Request = requestDocOf(base)
+	doc.Request = requestDocOf(base, ep.FormatOrDefault())
 	if err := jsengine.InitSession(sess, doc); err != nil {
 		sess.Release()
 		return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_init", err.Error())
@@ -633,9 +640,14 @@ func rebuildBody(orig *protocol.CanonicalRequest, shaped any, spec *provider.Spe
 	}
 	r2 := &protocol.CanonicalRequest{
 		Model: orig.Model, Kind: orig.Kind, Stream: orig.Stream,
-		Method: orig.Method, Path: orig.Path,
+		ClientFormat: orig.ClientFormat,
+		Method:       orig.Method, Path: orig.Path,
 		Headers: orig.Headers, Query: orig.Query,
 	}
+	// A same-format endpoint sends the client's bytes verbatim, so a hook that
+	// rewrites ctx.body has no upstream body to derive from: its shaped form
+	// must not be forwarded in the client's wire shape. Drop ClientBody here so
+	// BuildUpstream converts the shaped canonical form as usual.
 	r2.SetRawBody(raw)
 	built, err := endpoint.BuildUpstream(r2, spec, model, ep)
 	if err != nil {
@@ -687,6 +699,7 @@ func (e *Engine) buildCtxDoc(req Request, spec *provider.Spec, cand router.Candi
 		Client: &jsengine.ClientDoc{
 			Method: req.Req.Method, Path: req.Req.Path,
 			Query: valueMap(req.Req.Query), Headers: headerMap(req.Req.Headers),
+			Format: req.Req.ClientFormat,
 		},
 	}
 	// ctx.async is always present so hooks need no nil check.
@@ -697,13 +710,14 @@ func (e *Engine) buildCtxDoc(req Request, spec *provider.Spec, cand router.Candi
 	return doc
 }
 
-func requestDocOf(up *endpoint.UpstreamRequest) jsengine.RequestDoc {
+func requestDocOf(up *endpoint.UpstreamRequest, format string) jsengine.RequestDoc {
 	var body any
 	if len(up.Body) > 0 {
 		_ = json.Unmarshal(up.Body, &body)
 	}
 	return jsengine.RequestDoc{
 		URL: up.URL, Method: up.Method, Headers: up.Headers, Query: up.Query, Body: body,
+		Format: format,
 	}
 }
 
@@ -793,7 +807,7 @@ func acquireSession(ctx context.Context, lp *provider.LoadedProvider) (*jsengine
 // hooks:
 //
 //	afterRequestUpstream → beforeResponseClient → beforeSettle
-func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spec *provider.Spec, cand router.Candidate, ep provider.Endpoint, resp *http.Response, body []byte, rec *store.Request, costs *costState) (Result, *protocol.GatewayError) {
+func (e *Engine) handleBuffered(ctx context.Context, req Request, sess *jsengine.Session, spec *provider.Spec, cand router.Candidate, ep provider.Endpoint, resp *http.Response, body []byte, rec *store.Request, costs *costState) (Result, *protocol.GatewayError) {
 	// Binary endpoints cannot be reshaped by hooks: the bytes are the answer.
 	// They are proxied verbatim, with only usage-from-headers and pricing
 	// applied, before any response-side hook runs.
@@ -879,12 +893,23 @@ func (e *Engine) handleBuffered(ctx context.Context, sess *jsengine.Session, spe
 	}
 
 	outBody := body
-	if ep.FormatOrDefault() == "anthropic" {
+	// A converted upstream format is reshaped back to the canonical answer.
+	// openai passthrough already is canonical, hence the explicit check.
+	//
+	// A same-format request is the mirror case: the client speaks the format
+	// the upstream answers in, so its native answer is already what the client
+	// expects and must not be reshaped into the canonical form.
+	if f := ep.FormatOrDefault(); (f == "anthropic" || f == "responses") && f != req.Req.ClientFormat {
 		if b, err := json.Marshal(classified); err == nil {
 			outBody = b
 		}
 	}
-	return Result{Status: resp.StatusCode, Header: clientResponseHeader(spec, resp), Body: outBody}, nil
+	res := Result{Status: resp.StatusCode, Header: clientResponseHeader(spec, resp), Body: outBody}
+	if f := ep.FormatOrDefault(); f != "openai" && f == req.Req.ClientFormat {
+		// The upstream spoke the client's protocol, so this body is native.
+		res.NativeClientFormat = f
+	}
+	return res, nil
 }
 
 func resultHeader(spec *provider.Spec, resp *http.Response) http.Header {

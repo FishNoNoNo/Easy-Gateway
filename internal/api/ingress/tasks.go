@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/easy-gateway/easy-gateway/internal/inbound"
 	"github.com/easy-gateway/easy-gateway/internal/jobrunner"
 	"github.com/easy-gateway/easy-gateway/internal/jsengine"
 	"github.com/easy-gateway/easy-gateway/internal/logx"
@@ -50,7 +51,7 @@ func (s *Server) handleTaskCreate(tr taskRoute) gin.HandlerFunc {
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, s.Limits.JSON)
-		req, ge := decodeCanonical(c, tr.kind)
+		req, ge := decodeCanonical(c, tr.kind, inbound.OpenAI)
 		if ge != nil {
 			writeError(c, ge)
 			return
@@ -81,7 +82,7 @@ func (s *Server) handleTaskCreate(tr taskRoute) gin.HandlerFunc {
 		// The task is queued; the worker makes the first upstream call. Intake
 		// already ran, so open the ctx at the stage of the call in flight and
 		// run only the response hook.
-		tc := s.Runner.OpenTaskCtx(ctx, out.Job, clientDoc(c), jsengine.StageCreate)
+		tc := s.Runner.OpenTaskCtx(ctx, out.Job, clientDoc(c, inbound.OpenAI), jsengine.StageCreate)
 		defer tc.Close()
 		body := s.Runner.ResponseBody(out.Job, res.PublicName)
 		patch, ge := tc.Respond()
@@ -108,7 +109,7 @@ func (s *Server) handleTaskGet(tr taskRoute) gin.HandlerFunc {
 			writeError(c, ge)
 			return
 		}
-		tc := s.Runner.OpenTaskCtx(c.Request.Context(), job, clientDoc(c), jsengine.StageQuery)
+		tc := s.Runner.OpenTaskCtx(c.Request.Context(), job, clientDoc(c, inbound.OpenAI), jsengine.StageQuery)
 		defer tc.Close()
 		if ge := tc.Intake(); ge != nil {
 			writeError(c, ge)
@@ -146,11 +147,14 @@ func taskNotFound(kind protocol.Kind) *protocol.GatewayError {
 	return protocol.NewError(protocol.ClassModelNotFound, string(kind)+"_not_found", string(kind)+" not found")
 }
 
-// clientDoc is ctx.client.
-func clientDoc(c *gin.Context) *jsengine.ClientDoc {
+// clientDoc is ctx.client. f is the wire format the client spoke: tasks are
+// served only on the canonical OpenAI routes, so it is always OpenAI today, but
+// it is threaded through so the field cannot silently go stale.
+func clientDoc(c *gin.Context, f inbound.Format) *jsengine.ClientDoc {
 	return &jsengine.ClientDoc{
 		Method: c.Request.Method, Path: c.Request.URL.Path,
 		Query: queryMap(c.Request.URL.Query()), Headers: requestHeaderMap(c.Request.Header),
+		Format: string(f),
 	}
 }
 

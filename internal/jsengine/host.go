@@ -201,6 +201,11 @@ type CtxDoc struct {
 	RawBody    string            `json:"rawBody"`
 	RawHeaders map[string]string `json:"rawHeaders"`
 	Pricing    map[string]any    `json:"pricing"`
+	// ClientBody / ClientFormat are the client's own request bytes and wire
+	// protocol. They are not exposed to adapters; they exist so the ctx can be
+	// snapshotted with everything a same-format first call needs.
+	ClientBody   string `json:"clientBody,omitempty"`
+	ClientFormat string `json:"clientFormat,omitempty"`
 
 	Request  RequestDoc     `json:"request"`
 	Body     any            `json:"body"`
@@ -247,6 +252,11 @@ type ClientDoc struct {
 	Path    string            `json:"path"`
 	Query   map[string]string `json:"query,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
+	// Format is the client's wire protocol: "openai", "anthropic" or
+	// "responses". It is the shape the body arrived in, before any conversion.
+	// Adapters that branch on client protocol read this instead of matching on
+	// Path, which varies by entry point.
+	Format string `json:"format,omitempty"`
 }
 
 // TaskDoc is ctx.task: the gateway's task object, projected from the job row.
@@ -256,7 +266,7 @@ type TaskDoc struct {
 	PublicName string      `json:"model"`
 	Status     string      `json:"status"`
 	Progress   int         `json:"progress"`
-	Duration    float64     `json:"duration"`
+	Duration   float64     `json:"duration"`
 	Size       string      `json:"size,omitempty"`
 	URLs       []string    `json:"result,omitempty"`
 	CreatedAt  int64       `json:"createdAt"`
@@ -272,6 +282,10 @@ type RequestDoc struct {
 	Headers map[string]string `json:"headers"`
 	Query   map[string]string `json:"query"`
 	Body    any               `json:"body"`
+	// Format is the wire protocol Body is in: "openai", "anthropic" or
+	// "responses". It is the endpoint's declared format, so the hook can tell
+	// which shape it is editing without guessing from field names.
+	Format string `json:"format,omitempty"`
 }
 
 // ResponseDoc is ctx.response, present on the response side.
@@ -318,7 +332,7 @@ type AsyncDoc struct {
 	Status         protocol.JobStatus `json:"status,omitempty"`
 	Progress       *float64           `json:"progress,omitempty"`
 	URLs           []string           `json:"urls,omitempty"`
-	Duration        *float64           `json:"duration,omitempty"`
+	Duration       *float64           `json:"duration,omitempty"`
 	Size           string             `json:"size,omitempty"`
 	Error          *AsyncError        `json:"error,omitempty"`
 	CallbackURL    string             `json:"callbackUrl,omitempty"`
@@ -393,9 +407,14 @@ type Snapshot struct {
 	Pricing    map[string]any    `json:"pricing,omitempty"`
 	RawBody    string            `json:"rawBody,omitempty"`
 	RawHeaders map[string]string `json:"rawHeaders,omitempty"`
-	Reserve    *ReserveDoc       `json:"reserve,omitempty"`
-	Usage      map[string]any    `json:"usage,omitempty"`
-	Quote      map[string]any    `json:"quote,omitempty"`
+	// ClientBody is the request in the client's own wire format, kept so an
+	// endpoint that speaks that format can be sent it verbatim on the first
+	// call. Empty when the client already spoke the canonical shape.
+	ClientBody   string         `json:"clientBody,omitempty"`
+	ClientFormat string         `json:"clientFormat,omitempty"`
+	Reserve      *ReserveDoc    `json:"reserve,omitempty"`
+	Usage        map[string]any `json:"usage,omitempty"`
+	Quote        map[string]any `json:"quote,omitempty"`
 	// Model and Provider are the readonly projections hooks read. They are
 	// persisted so a session rebuilt from this snapshot (poll, webhook,
 	// terminal pricing) still sees ctx.model.upstreamId and friends.
@@ -424,6 +443,7 @@ func CaptureSnapshot(s *Session) (*Snapshot, error) {
 		Kind: doc.Kind, Stage: doc.Stage, UserID: doc.UserID, Body: doc.Body, State: doc.State,
 		Async: doc.Async, Pricing: doc.Pricing, RawBody: doc.RawBody,
 		RawHeaders: doc.RawHeaders, Reserve: doc.Reserve, Client: doc.Client,
+		ClientBody: doc.ClientBody, ClientFormat: doc.ClientFormat,
 		Usage: doc.Usage, Quote: doc.Quote,
 		Model: &doc.Model, Provider: &doc.Provider,
 	}, nil
