@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -772,5 +773,62 @@ func TestStreamKeepAliveIsComment(t *testing.T) {
 	}
 	if !sawComment {
 		t.Fatal("no keep-alive frame while the upstream was idle")
+	}
+}
+
+// completionToChunk must keep every candidate: a completion from a request with
+// n > 1 carries more than one choice, and rewriting them into a single-element
+// list silently dropped all but the first.
+func TestCompletionToChunkKeepsAllChoices(t *testing.T) {
+	body := []byte(`{"id":"x","object":"chat.completion","model":"m","choices":[
+	  {"index":0,"message":{"role":"assistant","content":"a"},"finish_reason":"stop"},
+	  {"index":1,"message":{"role":"assistant","content":"b"},"finish_reason":"length"}
+	],"usage":{"prompt_tokens":1,"completion_tokens":2}}`)
+	out := completionToChunk(body)
+	if out == nil {
+		t.Fatal("completion not converted")
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["object"] != "chat.completion.chunk" {
+		t.Fatalf("object %v", doc["object"])
+	}
+	choices := doc["choices"].([]any)
+	if len(choices) != 2 {
+		t.Fatalf("choices lost: %v", doc["choices"])
+	}
+	first := choices[0].(map[string]any)
+	second := choices[1].(map[string]any)
+	if first["delta"].(map[string]any)["content"] != "a" ||
+		second["delta"].(map[string]any)["content"] != "b" {
+		t.Fatalf("deltas: %v / %v", first["delta"], second["delta"])
+	}
+	if second["index"].(float64) != 1 || second["finish_reason"] != "length" {
+		t.Fatalf("second choice lost its index/finish: %v", second)
+	}
+}
+
+// A non-completion body is left alone for the caller to emit verbatim.
+func TestCompletionToChunkIgnoresNonCompletion(t *testing.T) {
+	if out := completionToChunk([]byte(`{"choices":[{"delta":{"content":"x"}}]}`)); out != nil {
+		t.Fatalf("a chunk body must not be rewritten: %s", out)
+	}
+	if out := completionToChunk([]byte(`not json`)); out != nil {
+		t.Fatalf("invalid JSON must yield nil, got %s", out)
+	}
+}
+
+// A completion with no choices still has to produce one decodable chunk.
+func TestCompletionToChunkEmptyChoices(t *testing.T) {
+	out := completionToChunk([]byte(`{"object":"chat.completion","choices":[]}`))
+	if out == nil {
+		t.Fatal("empty completion must still yield a chunk")
+	}
+	var doc map[string]any
+	_ = json.Unmarshal(out, &doc)
+	if len(doc["choices"].([]any)) != 1 {
+		t.Fatalf("choices %v", doc["choices"])
 	}
 }

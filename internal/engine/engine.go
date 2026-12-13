@@ -640,8 +640,11 @@ func asStreamResult(res Result) Result {
 }
 
 // completionToChunk rewrites a chat.completion into a single chat.completion.chunk
-// carrying the whole message as a delta. It returns nil when the body is not a
-// completion object.
+// carrying every choice's message as its delta. It returns nil when the body is
+// not a completion object.
+//
+// A completion may carry several choices (the client sent n > 1); each one must
+// keep its index and finish_reason, or the later candidates are silently lost.
 func completionToChunk(body []byte) []byte {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
@@ -653,28 +656,39 @@ func completionToChunk(body []byte) []byte {
 		return nil
 	}
 	choices, _ := doc["choices"].([]any)
-	var delta map[string]any
-	finish := any("stop")
-	for _, c := range choices {
+	out := make([]any, 0, len(choices))
+	for i, c := range choices {
 		choice, _ := c.(map[string]any)
+		var delta map[string]any
 		if msg, ok := choice["message"].(map[string]any); ok {
 			delta = msg
 		}
+		if delta == nil {
+			delta = map[string]any{}
+		}
+		var index any = i
+		if idx, ok := choice["index"]; ok && idx != nil {
+			index = idx
+		}
+		var finish any = "stop"
 		if fr, ok := choice["finish_reason"]; ok && fr != nil {
 			finish = fr
 		}
-		break
+		out = append(out, map[string]any{"index": index, "delta": delta, "finish_reason": finish})
 	}
-	if delta == nil {
-		delta = map[string]any{}
+	if len(out) == 0 {
+		// A completion with no choices still has to yield one decodable chunk.
+		out = append(out, map[string]any{
+			"index": 0, "delta": map[string]any{}, "finish_reason": "stop",
+		})
 	}
 	doc["object"] = "chat.completion.chunk"
-	doc["choices"] = []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}}
-	out, err := json.Marshal(doc)
+	doc["choices"] = out
+	b, err := json.Marshal(doc)
 	if err != nil {
 		return nil
 	}
-	return out
+	return b
 }
 
 // assemble runs the client-side and request-side hooks and builds the outbound
