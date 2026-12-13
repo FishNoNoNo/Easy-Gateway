@@ -514,7 +514,8 @@ func isLoopback(addr string) bool {
 // paths must answer JSON 404s, never the SPA document.
 func apiPath(p string) bool {
 	if p == "/api" || strings.HasPrefix(p, "/api/") ||
-		p == "/v1" || strings.HasPrefix(p, "/v1/") {
+		p == "/v1" || strings.HasPrefix(p, "/v1/") ||
+		p == "/v1beta" || strings.HasPrefix(p, "/v1beta/") {
 		return true
 	}
 	for _, root := range []string{"/healthz", "/readyz", "/metrics"} {

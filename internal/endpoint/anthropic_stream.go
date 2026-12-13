@@ -194,6 +194,8 @@ func NewStreamConverter(format, model string) StreamConverter {
 		return NewAnthropicSSE(model)
 	case "responses":
 		return NewResponsesSSE(model)
+	case "gemini":
+		return NewGeminiSSE(model)
 	}
 	return nil
 }
@@ -275,6 +277,8 @@ func ParseResponse(format string, model provider.ModelSpec, status int, header m
 		return resp, u, nil
 	case "responses":
 		return ParseResponsesResponse(body, model)
+	case "gemini":
+		return ParseGeminiResponse(body, model)
 	default:
 		// openai passthrough: parse only to extract usage if present.
 		var resp any

@@ -76,6 +76,14 @@ func (s *Server) Routes(r *gin.Engine) {
 	v1.GET("/models/*model", s.handleModel)
 	v1.POST("/raw/:provider/*rest", s.handleRaw)
 
+	// Gemini generateContent surface. The model and action live in the path
+	// ("/v1beta/models/{model}:generateContent"), so the whole tail is parsed
+	// by one handler.
+	v1beta := r.Group("/v1beta")
+	v1beta.POST("/models/*path", s.handleGemini)
+	v1beta.GET("/models", s.handleGeminiModels)
+	v1beta.GET("/openai/models", s.handleModels)
+
 	// Upstream callbacks. Both routes are needed because *rest requires a
 	// trailing slash.
 	r.Any("/webhook/:token", s.handleWebhook)
@@ -140,14 +148,18 @@ func (s *Server) authenticate(c *gin.Context) (*Auth, *protocol.GatewayError) {
 }
 
 // gatewayToken resolves the caller's gateway key from either credential the
-// ecosystem uses: `Authorization: Bearer sk-eg-...` (OpenAI clients) or
-// `x-api-key: sk-eg-...` (Anthropic clients such as Claude Code). Both carry the
-// same kind of key, so either header authenticates the same way.
+// ecosystem uses: `Authorization: Bearer sk-eg-...` (OpenAI clients),
+// `x-api-key: sk-eg-...` (Anthropic clients such as Claude Code), or
+// `x-goog-api-key: sk-eg-...` (Google SDKs). All carry the same kind of key, so
+// any header authenticates the same way.
 func (s *Server) gatewayToken(c *gin.Context) (string, bool) {
 	if tok, ok := secure.SplitBearer(c.Request.Header.Get("Authorization")); ok {
 		return tok, true
 	}
 	if tok := strings.TrimSpace(c.Request.Header.Get("x-api-key")); tok != "" {
+		return tok, true
+	}
+	if tok := strings.TrimSpace(c.Request.Header.Get("x-goog-api-key")); tok != "" {
 		return tok, true
 	}
 	return "", false

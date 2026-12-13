@@ -29,6 +29,9 @@ const (
 	Anthropic Format = "anthropic"
 	// Responses is OpenAI's Responses API used by Codex and newer SDKs.
 	Responses Format = "responses"
+	// Gemini is Google's generateContent API. Because the model lives in the
+	// request URL, not the body, it is passed into the converter separately.
+	Gemini Format = "gemini"
 )
 
 // NeedsConversion reports whether f differs from the canonical shape.
@@ -37,7 +40,18 @@ func (f Format) NeedsConversion() bool { return f != "" && f != OpenAI }
 // ConvertRequest turns a client body into the canonical OpenAI chat body the
 // engine expects. A body that is already canonical, or an unparseable one, is
 // returned unchanged so the engine's own validation reports the problem.
+//
+// Formats that carry the model in the URL (Gemini) need ConvertRequestModel
+// instead; this form reports an error for them rather than silently inventing
+// a model.
 func ConvertRequest(raw []byte, f Format) ([]byte, error) {
+	return ConvertRequestModel(raw, f, "")
+}
+
+// ConvertRequestModel is ConvertRequest with the model id the client addressed
+// in its URL. Only Gemini uses it; every other format reads the model from the
+// body and ignores the argument.
+func ConvertRequestModel(raw []byte, f Format, model string) ([]byte, error) {
 	if !f.NeedsConversion() {
 		return raw, nil
 	}
@@ -52,6 +66,8 @@ func ConvertRequest(raw []byte, f Format) ([]byte, error) {
 		out, err = anthropicRequest(in)
 	case Responses:
 		out, err = responsesRequest(in)
+	case Gemini:
+		out, err = geminiRequest(in, model)
 	default:
 		return raw, nil
 	}
@@ -77,6 +93,8 @@ func ConvertResponse(raw []byte, f Format, model string) ([]byte, error) {
 		return toAnthropicResponse(doc, model)
 	case Responses:
 		return toResponsesResponse(doc, model)
+	case Gemini:
+		return toGeminiResponse(doc, model)
 	}
 	return raw, nil
 }
@@ -91,6 +109,8 @@ func ConvertStream(in <-chan protocol.StreamEvent, f Format, model string, input
 		return convertAnthropicStream(in, model, inputHint)
 	case Responses:
 		return convertResponsesStream(in, model)
+	case Gemini:
+		return convertGeminiStream(in, model)
 	}
 	return in
 }

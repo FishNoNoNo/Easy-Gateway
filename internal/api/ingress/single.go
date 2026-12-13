@@ -4,13 +4,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/FishNoNoNo/Easy-Gateway/internal/engine"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/inbound"
-	"github.com/FishNoNoNo/Easy-Gateway/internal/logx"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
 )
 
@@ -138,61 +135,9 @@ func (s *Server) run(c *gin.Context, kind protocol.Kind, f inbound.Format) *prot
 	if ge != nil {
 		return ge
 	}
-	traceID := c.Request.Header.Get("X-Request-Id")
-	if traceID == "" {
-		traceID = newTraceID()
-	}
-	c.Header("X-Request-Id", traceID)
-	ctx := logx.WithTraceID(c.Request.Context(), traceID)
-
-	deadline := time.Now().Add(s.Engine.ClientTimeout())
-	if v := c.Request.Header.Get("X-EG-Deadline-Ms"); v != "" {
-		if ms := atoi(v); ms > 0 {
-			deadline = time.Now().Add(time.Duration(ms) * time.Millisecond)
-		}
-	}
-	// Anthropic's message_start must carry input_tokens before any upstream
-	// usage frame arrives; estimate from the canonical body as the hint. Only
-	// the Anthropic converter reads it, so skip the work otherwise.
-	var inputHint int64
-	if f == inbound.Anthropic {
-		inputHint = inbound.EstimateTokens(req.RawBody)
-	}
-
-	res, err := s.Engine.Do(ctx, engine.Request{
-		TraceID: traceID, UserID: auth.UserID, GatewayKeyID: auth.KeyID,
-		Req: req, Stream: req.Stream, Deadline: deadline,
-		IdemKey:      c.Request.Header.Get("Idempotency-Key"),
-		DisableRetry: c.Request.Header.Get("X-EG-Retry") == "false",
-	})
-	if err != nil {
-		return protocol.AsGateway(err, "request_failed")
-	}
-	// A same-format answer is already in the client's wire format; converting it
-	// again would re-render (and lose) what the upstream sent.
-	convert := f.NeedsConversion() && res.NativeClientFormat == ""
-	if res.Stream != nil {
-		if convert {
-			res.Stream = inbound.ConvertStream(res.Stream, f, req.Model, inputHint)
-		}
-		writeStream(c, res)
-		return nil
-	}
-	if convert {
-		if converted, cerr := inbound.ConvertResponse(res.Body, f, req.Model); cerr == nil {
-			res.Body = converted
-		}
-	}
-	for k, v := range res.Header {
-		if len(v) > 0 {
-			c.Header(k, v[0])
-		}
-	}
-	if c.Writer.Header().Get("Content-Type") == "" {
-		c.Header("Content-Type", "application/json")
-	}
-	c.Status(res.Status)
-	_, _ = c.Writer.Write(res.Body)
+	// dispatch writes the answer (or stream) itself, reporting failures through
+	// the client's error envelope, so there is nothing left to return here.
+	s.dispatch(c, auth, req, f, req.Stream)
 	return nil
 }
 

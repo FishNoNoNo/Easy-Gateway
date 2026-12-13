@@ -159,6 +159,15 @@ func writeErrorFor(c *gin.Context, ge *protocol.GatewayError, f inbound.Format) 
 				"message": ge.Message, "param": nil,
 			},
 		})
+	case inbound.Gemini:
+		// Gemini SDKs decode {"error":{code,message,status}} and key off the
+		// canonical Google RPC status, not the HTTP status text.
+		writeJSON(c, status, map[string]any{
+			"error": map[string]any{
+				"code": status, "message": ge.Message,
+				"status": inbound.GeminiStatus(ge.Class),
+			},
+		})
 	default:
 		writeJSON(c, status, protocol.ErrorBody{Error: protocol.ErrorDetail{
 			Message: ge.Message, Type: protocol.ErrorTypeFor(ge.Class), Code: ge.Code,

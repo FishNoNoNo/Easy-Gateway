@@ -238,8 +238,9 @@ DSN 注意事项：
 
 ## HTTP 接口
 
-对外暴露 OpenAI 官方路径，另有 Anthropic Messages 入口。鉴权支持两种等价写法：
-`Authorization: Bearer sk-eg-...`，或 Anthropic 客户端使用的 `x-api-key: sk-eg-...`。
+对外暴露 OpenAI 官方路径，另有 Anthropic Messages 与 Gemini generateContent 入口。
+鉴权支持三种等价写法：`Authorization: Bearer sk-eg-...`（OpenAI）、
+`x-api-key: sk-eg-...`（Anthropic/SDK）或 `x-goog-api-key: sk-eg-...`（Google SDK）。
 
 ```text
 POST /v1/chat/completions        POST /v1/responses
@@ -252,12 +253,20 @@ POST /v1/videos                  GET  /v1/videos/{id}
 POST /v1/moderations             POST /v1/rerank
 GET  /v1/models                  GET  /v1/models/{model...}
 POST /v1/raw/{provider}/{path...}
+POST /v1beta/models/{model}:generateContent
+POST /v1beta/models/{model}:streamGenerateContent   （?alt=sse）
+POST /v1beta/models/{model}:countTokens
+GET  /v1beta/models              GET  /v1beta/openai/models
 ```
 
-三条 chat 入口（`/v1/chat/completions`、`/v1/responses`、`/v1/messages`）共用同一条 canonical 管道：
+四条 chat 入口（`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、
+`/v1beta/models/*`）共用同一条 canonical 管道：
 入站格式只决定**进来时怎么解析、出去时怎么渲染**，路由、钩子、计费与重试都只看见 OpenAI chat 形状。
-因此 OpenAI chat 形状的上游即可服务 Anthropic（Claude Code）与 Responses（Codex）客户端，
-无需上游本身支持这两种协议。
+因此 OpenAI chat 形状的上游即可服务 Anthropic（Claude Code）、Responses（Codex）
+与 Gemini SDK 客户端，无需上游本身支持这些协议。
+
+Gemini 的模型与动作在 URL 里（`models/{model}:{action}`），所以它单独解析路径；
+`:streamGenerateContent` 与 `?alt=sse` 都表示流式，`:countTokens` 按本地估算返回，不消耗上游调用。
 
 `/v1/images` 与 `/v1/videos` 是同一套任务入口：适配器声明异步时返回任务对象，
 客户端用 `{id}` 查询，产物地址在任务对象的 `result` 数组里；没声明时一次请求直接返回上游响应。
@@ -294,6 +303,28 @@ POST /v1/raw/{provider}/{path...}
 | `deepseek.js` | 零 JS：一个模型挂载两种协议端点 |
 | `openai.js` | 直传 + 一个 `beforeRequestUpstream` 钩子 |
 | `kling.js` | 任务：`afterRequestUpstream` 返回 `jobId` 转入轮询 |
+
+端点的 `format` 是上游线协议，Go 原生支持四种：
+
+| format | 说明 |
+|---|---|
+| 省略 / `openai` | OpenAI chat 直传（只定点改 model / defaults / remove） |
+| `anthropic` | 转成 Anthropic Messages（含流式 SSE） |
+| `responses` | 转成 OpenAI Responses（含流式 SSE） |
+| `gemini` | 转成 Gemini generateContent（含流式 SSE） |
+
+`gemini` 端点的路径用 `{model}` 占位符，发送时替换成模型的 upstreamId：
+
+```js
+{
+  id: 'gemini-2.5-pro', kind: 'chat',
+  endpoints: [{ format: 'gemini', path: '/v1beta/models/{model}:generateContent' }],
+  caps: { stream: true, tools: true, vision: true, reasoning: true },
+  pricing: { inputPerMTok: 1.25, outputPerMTok: 10 },
+}
+```
+
+`anthropic` / `responses` / `gemini` 只适用于 `kind: 'chat'`；其余模态用 `openai` 直传。
 
 任务式入口（`POST /v1/videos`、`/v1/images`）POST 立刻返回 `queued` 任务对象，
 第一次上游请求由 worker 发出；`afterRequestUpstream` 返回 `jobId` 就转轮询，返回终态或产物

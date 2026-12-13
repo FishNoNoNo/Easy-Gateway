@@ -368,14 +368,15 @@ func Validate(s *Spec) []ValidationError {
 			epPath := fmt.Sprintf("%s.endpoints[%d]", mp, j)
 			// Omitted format means openai passthrough (the wire shape the
 			// gateway speaks natively); only an unknown non-empty value is an
-			// error. anthropic and responses are explicit chat-model opt-ins.
+			// error. anthropic, responses and gemini are explicit chat-model
+			// opt-ins.
 			if ep.Format != "" && ep.Format != "openai" && ep.Format != "anthropic" &&
-				ep.Format != "responses" {
+				ep.Format != "responses" && ep.Format != "gemini" {
 				add("invalid_endpoint", epPath+".format", ep.Format)
 			}
-			// anthropic and responses convert to/from chat completions; they are
-			// shortcuts for kind=chat only and have no meaning for other kinds.
-			if (ep.Format == "anthropic" || ep.Format == "responses") && m.Kind != protocol.KindChat {
+			// These formats convert to/from chat completions; they are shortcuts
+			// for kind=chat only and have no meaning for other kinds.
+			if (ep.Format == "anthropic" || ep.Format == "responses" || ep.Format == "gemini") && m.Kind != protocol.KindChat {
 				add("invalid_endpoint", epPath+".format",
 					ep.Format+" format only applies to kind=chat")
 			}

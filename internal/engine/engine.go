@@ -1089,7 +1089,7 @@ func (e *Engine) handleBuffered(ctx context.Context, req Request, sess *jsengine
 	// A same-format request is the mirror case: the client speaks the format
 	// the upstream answers in, so its native answer is already what the client
 	// expects and must not be reshaped into the canonical form.
-	if f := ep.FormatOrDefault(); (f == "anthropic" || f == "responses") && f != req.Req.ClientFormat {
+	if f := ep.FormatOrDefault(); (f == "anthropic" || f == "responses" || f == "gemini") && f != req.Req.ClientFormat {
 		if b, err := json.Marshal(classified); err == nil {
 			outBody = b
 		}

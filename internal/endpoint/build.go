@@ -36,6 +36,14 @@ func BuildUpstream(req *protocol.CanonicalRequest, spec *provider.Spec, model pr
 		Headers: map[string]string{},
 		Query:   map[string]string{},
 	}
+	// Gemini addresses the model in the path (…/models/{model}:generateContent).
+	// The endpoint declares {model} as a placeholder so one path serves every
+	// model of the provider. The placeholder is replaced with the upstream name
+	// — and, because authentication may append a key to the query, the
+	// substitution happens before auth runs.
+	if strings.Contains(out.URL, "{model}") {
+		out.URL = strings.ReplaceAll(out.URL, "{model}", model.UpstreamName())
+	}
 
 	// Merge headers: provider -> model -> endpoint.
 	for k, v := range spec.Headers {
@@ -104,6 +112,12 @@ func BuildUpstream(req *protocol.CanonicalRequest, spec *provider.Spec, model pr
 		out.Body = marshalPatched(converted, provider.RequestRules{}, modelField, model.UpstreamName())
 	case "openai":
 		out.Body = marshalPatched(body, rules, modelField, model.UpstreamName())
+	case "gemini":
+		converted, err := ToGeminiRequest(body, providerModel(spec, model), rules)
+		if err != nil {
+			return nil, err
+		}
+		out.Body = marshalPatched(converted, provider.RequestRules{}, modelField, model.UpstreamName())
 	default:
 		return nil, protocol.NewError(protocol.ClassAdapter, "invalid_endpoint", "unknown format "+ep.Format)
 	}
