@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { PageHeader } from '@/components/page-header'
 import { DataTable, type Column } from '@/components/data-table/data-table'
+import { RefreshButton } from '@/components/common/refresh-button'
 import { AppDialog as Dialog } from '@/components/app-dialog'
 import { api } from '@/lib/endpoints'
 import { formatTime } from '@/lib/format'
@@ -22,7 +23,11 @@ export function AuditPage() {
 
   return (
     <div>
-      <PageHeader title={t('title')} description={t('description')} />
+      <PageHeader
+        title={t('title')}
+        description={t('description')}
+        actions={<RefreshButton pending={audit.isFetching} onClick={() => audit.refetch()} />}
+      />
       <DataTable
         columns={columns}
         rows={audit.data ?? []}

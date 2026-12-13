@@ -2,7 +2,6 @@
   "title": "Models",
   "description": "Every model added by a provider. The public name defaults to the model ID; with an alias set, only the alias is exposed. Click a row to inspect its endpoints and breaker state.",
   "searchPlaceholder": "Search models or providers",
-  "refresh": "Refresh",
   "summary": "{{models}} models / {{names}} public names",
   "empty": "No models yet. Load a provider adapter and they appear automatically.",
   "updatedFailed": "Update failed",

@@ -2,11 +2,12 @@ import * as React from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
-  Activity, Coins, Cpu, DollarSign, Gauge, HardDrive, RefreshCw, RotateCw,
+  Activity, Coins, Cpu, DollarSign, Gauge, HardDrive, RotateCw,
   Timer, Zap,
 } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
 import { StatCard } from '@/components/common/stat-card'
+import { RefreshButton } from '@/components/common/refresh-button'
 import { EChart } from '@/components/charts/echart'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -63,10 +64,7 @@ export function OverviewPage() {
                 </Button>
               ))}
             </div>
-            <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}>
-              <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
-              {t('common:action.refresh')}
-            </Button>
+            <RefreshButton pending={isFetching} onClick={() => refetch()} />
           </>
         }
       />

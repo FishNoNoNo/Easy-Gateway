@@ -6,6 +6,7 @@ import { Download, Search } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
 import { DataTable, type Column } from '@/components/data-table/data-table'
 import { StatusBadge } from '@/components/common/status-badge'
+import { RefreshButton } from '@/components/common/refresh-button'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { AppDialog as Dialog } from '@/components/app-dialog'
@@ -159,10 +160,20 @@ export function RequestsPage() {
         title={t('title')}
         description={t('description')}
         actions={
-          <Button variant="outline" size="sm" asChild={false} onClick={() => (window.location.href = exportURL)}>
-            <Download className="mr-1 h-3.5 w-3.5" />
-            {t('export')}
-          </Button>
+          <>
+            <RefreshButton
+              pending={requests.isFetching}
+              onClick={() => {
+                requests.refetch()
+                if (isAdmin) users.refetch()
+                if (userFilter !== '') keys.refetch()
+              }}
+            />
+            <Button variant="outline" size="sm" asChild={false} onClick={() => (window.location.href = exportURL)}>
+              <Download className="mr-1 h-3.5 w-3.5" />
+              {t('export')}
+            </Button>
+          </>
         }
       />
 

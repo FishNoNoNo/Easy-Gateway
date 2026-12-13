@@ -8,6 +8,7 @@ import { PageHeader } from '@/components/page-header'
 import { StatCard } from '@/components/common/stat-card'
 import { DataTable, type Column } from '@/components/data-table/data-table'
 import { StatusBadge } from '@/components/common/status-badge'
+import { RefreshButton } from '@/components/common/refresh-button'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -89,9 +90,12 @@ export function UserDetailPage() {
         title={user.email}
         description={`${user.id} · ${t(`common:role.${user.role}`, { defaultValue: user.role })}`}
         actions={
-          <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
-            {t('common:action.edit')}
-          </Button>
+          <>
+            <RefreshButton pending={detail.isFetching} onClick={() => detail.refetch()} />
+            <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
+              {t('common:action.edit')}
+            </Button>
+          </>
         }
       />
 

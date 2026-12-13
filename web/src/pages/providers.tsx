@@ -6,6 +6,7 @@ import { Plus, RefreshCw, RotateCcw, Settings2, Terminal, Trash2, Puzzle } from 
 import { PageHeader } from '@/components/page-header'
 import { DataTable, type Column } from '@/components/data-table/data-table'
 import { IconButton } from '@/components/common/icon-button'
+import { RefreshButton } from '@/components/common/refresh-button'
 import { StatusSwitch } from '@/components/common/status-switch'
 import { StatusBadge } from '@/components/common/status-badge'
 import { Button } from '@/components/ui/button'
@@ -158,10 +159,13 @@ export function ProvidersPage() {
               <Plus className="mr-1 h-3.5 w-3.5" />
               {t('add')}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => providers.refetch()} disabled={providers.isFetching}>
-              <RefreshCw className="mr-1 h-3.5 w-3.5" />
-              {t('common:action.refresh')}
-            </Button>
+            <RefreshButton
+              pending={providers.isFetching}
+              onClick={() => {
+                providers.refetch()
+                plugins.refetch()
+              }}
+            />
           </>
         }
       />
@@ -361,9 +365,12 @@ function ProviderDrawer({ provider }: { provider: Provider }) {
       <section className="mt-8">
         <div className="mb-3 flex items-center justify-between">
           <h4 className="text-sm font-medium">{t('drawer.keys')}</h4>
-          <span className="text-xs text-muted-foreground">
-            {t('drawer.keysCount', { count: keys.data?.length ?? 0 })}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">
+              {t('drawer.keysCount', { count: keys.data?.length ?? 0 })}
+            </span>
+            <RefreshButton pending={keys.isFetching} onClick={() => keys.refetch()} />
+          </div>
         </div>
         <KeyList providerID={provider.id} keys={keys.data ?? []} loading={keys.isLoading} />
       </section>
@@ -376,6 +383,11 @@ function ProviderDrawer({ provider }: { provider: Provider }) {
           catalogue={catalogue.data}
           catalogueLoading={catalogue.isLoading}
           catalogueError={catalogue.error}
+          refreshPending={modelsQuery.isFetching || catalogue.isFetching}
+          onRefresh={() => {
+            modelsQuery.refetch()
+            if (provider.in_memory) catalogue.refetch()
+          }}
         />
       </section>
 
@@ -538,13 +550,15 @@ function KeyList({
 // added it, so the plugin being updated never silently changes what this
 // provider offers.
 function ModelList({
-  provider, models, catalogue, catalogueLoading, catalogueError,
+  provider, models, catalogue, catalogueLoading, catalogueError, refreshPending, onRefresh,
 }: {
   provider: Provider
   models: ModelView[]
   catalogue?: PluginModel[]
   catalogueLoading: boolean
   catalogueError: unknown
+  refreshPending: boolean
+  onRefresh: () => void
 }) {
   const qc = useQueryClient()
   const { t } = useTranslation(['providers', 'common'])
@@ -649,15 +663,18 @@ function ModelList({
           {t('models.addedCount', { count: models.length })}
           {catalogue && ` · ${t('models.pluginSupports', { count: catalogue.length })}`}
         </span>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={noCatalogue || catalogueLoading}
-          onClick={startAdding}
-        >
-          <Plus className="mr-1 h-3.5 w-3.5" />
-          {t('models.add')}
-        </Button>
+        <div className="flex items-center gap-1">
+          <RefreshButton pending={refreshPending} onClick={onRefresh} />
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={noCatalogue || catalogueLoading}
+            onClick={startAdding}
+          >
+            <Plus className="mr-1 h-3.5 w-3.5" />
+            {t('models.add')}
+          </Button>
+        </div>
       </div>
 
       {models.length === 0 && !adding ? (

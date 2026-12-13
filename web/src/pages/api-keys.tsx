@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { PageHeader } from '@/components/page-header'
 import { DataTable, type Column } from '@/components/data-table/data-table'
 import { StatusSwitch } from '@/components/common/status-switch'
+import { RefreshButton } from '@/components/common/refresh-button'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -164,10 +165,19 @@ export function ApiKeysPage() {
         title={t('title')}
         description={t('description')}
         actions={
-          <Button size="sm" onClick={() => setCreating(true)}>
-            <Plus className="mr-1 h-3.5 w-3.5" />
-            {t('issue')}
-          </Button>
+          <>
+            <RefreshButton
+              pending={keys.isFetching}
+              onClick={() => {
+                keys.refetch()
+                if (isAdmin) users.refetch()
+              }}
+            />
+            <Button size="sm" onClick={() => setCreating(true)}>
+              <Plus className="mr-1 h-3.5 w-3.5" />
+              {t('issue')}
+            </Button>
+          </>
         }
       />
 

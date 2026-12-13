@@ -2,10 +2,11 @@ import * as React from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { Layers, RotateCw, Search } from 'lucide-react'
+import { RotateCw, Search } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
 import { DataTable, type Column } from '@/components/data-table/data-table'
 import { StatusBadge } from '@/components/common/status-badge'
+import { RefreshButton } from '@/components/common/refresh-button'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -160,17 +161,13 @@ export function ModelsPage() {
             className="pl-8"
           />
         </div>
-        <Button
-          variant="outline"
-          size="sm"
+        <RefreshButton
+          pending={models.isFetching || breakers.isFetching}
           onClick={() => {
             models.refetch()
             breakers.refetch()
           }}
-        >
-          <Layers className="mr-1 h-3.5 w-3.5" />
-          {t('refresh')}
-        </Button>
+        />
         <span className="text-xs text-muted-foreground">
           {t('summary', {
             models: rows.length,
@@ -190,7 +187,17 @@ export function ModelsPage() {
 
       <Sheet open={open !== null} onOpenChange={(o) => !o && setOpenKey(null)}>
         <SheetContent className="w-full overflow-y-auto px-6 pb-6 sm:max-w-xl">
-          {open && <ModelDrawer model={open} breakerBy={breakerBy} />}
+          {open && (
+            <ModelDrawer
+              model={open}
+              breakerBy={breakerBy}
+              refreshPending={breakers.isFetching}
+              onRefresh={() => {
+                models.refetch()
+                breakers.refetch()
+              }}
+            />
+          )}
         </SheetContent>
       </Sheet>
     </div>
@@ -232,10 +239,12 @@ function EndpointSummary({
 // clears every endpoint circuit of this provider/model in one call, because a
 // recovered upstream usually heals all of them together.
 function ModelDrawer({
-  model, breakerBy,
+  model, breakerBy, refreshPending, onRefresh,
 }: {
   model: ModelView
   breakerBy: Map<string, Breaker>
+  refreshPending: boolean
+  onRefresh: () => void
 }) {
   const qc = useQueryClient()
   const { t } = useTranslation(['models', 'common'])
@@ -302,15 +311,18 @@ function ModelDrawer({
             <h4 className="text-sm font-medium">{t('drawer.endpoints')}</h4>
             <p className="text-xs text-muted-foreground">{t('drawer.endpointsHint')}</p>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={reset.isPending || model.endpoints.length === 0}
-            onClick={() => reset.mutate()}
-          >
-            <RotateCw className="mr-1 h-3.5 w-3.5" />
-            {t('resetBreaker')}
-          </Button>
+          <div className="flex items-center gap-1">
+            <RefreshButton pending={refreshPending} onClick={onRefresh} />
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={reset.isPending || model.endpoints.length === 0}
+              onClick={() => reset.mutate()}
+            >
+              <RotateCw className="mr-1 h-3.5 w-3.5" />
+              {t('resetBreaker')}
+            </Button>
+          </div>
         </div>
 
         {model.endpoints.length === 0 ? (
