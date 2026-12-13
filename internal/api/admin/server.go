@@ -17,16 +17,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/billing"
-	"github.com/easy-gateway/easy-gateway/internal/keypool"
-	"github.com/easy-gateway/easy-gateway/internal/loader"
-	"github.com/easy-gateway/easy-gateway/internal/notify"
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
-	"github.com/easy-gateway/easy-gateway/internal/provider"
-	"github.com/easy-gateway/easy-gateway/internal/retry"
-	"github.com/easy-gateway/easy-gateway/internal/router"
-	"github.com/easy-gateway/easy-gateway/internal/secure"
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/billing"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/keypool"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/loader"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/notify"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/retry"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/router"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/secure"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -801,7 +801,52 @@ func (s *Server) handleModels(c *gin.Context) {
 		writeErr(c, err)
 		return
 	}
+	s.hydrateEndpoints(c.Request.Context(), rows)
 	writeJSON(c, 200, rows)
+}
+
+// hydrateEndpoints fills each row's endpoint list from the loaded adapter,
+// which is the list the router actually dials: Replace re-reads a model's
+// endpoints out of the plugin spec, so endpoints_json only matters until the
+// first reload. Reading the spec here keeps the model page and the breakers in
+// agreement - breakers are keyed by endpoint name.
+func (s *Server) hydrateEndpoints(ctx context.Context, rows []store.ModelView) {
+	if len(rows) == 0 {
+		return
+	}
+	providers, err := s.Store.ListProviders(ctx)
+	if err != nil {
+		return
+	}
+	pluginOf := make(map[string]string, len(providers))
+	for _, p := range providers {
+		pluginOf[p.ID] = p.PluginID
+	}
+	for i := range rows {
+		r := &rows[i]
+		lp, ok := s.Registry.Get(pluginOf[r.ProviderID])
+		if !ok || lp.Spec == nil {
+			continue
+		}
+		var model *provider.ModelSpec
+		for j := range lp.Spec.Models {
+			if lp.Spec.Models[j].ID == r.ID {
+				model = &lp.Spec.Models[j]
+				break
+			}
+		}
+		if model == nil || len(model.Endpoints) == 0 {
+			continue
+		}
+		eps := make([]store.EndpointView, 0, len(model.Endpoints))
+		for _, ep := range model.Endpoints {
+			eps = append(eps, store.EndpointView{
+				Name: ep.NameOrDefault(), Format: ep.FormatOrDefault(),
+				Path: ep.Path, Method: ep.Method,
+			})
+		}
+		r.Endpoints = eps
+	}
 }
 
 // handleProviderModels lists one provider's added models. It answers the same
@@ -814,6 +859,7 @@ func (s *Server) handleProviderModels(c *gin.Context) {
 		writeErr(c, err)
 		return
 	}
+	s.hydrateEndpoints(c.Request.Context(), rows)
 	writeJSON(c, 200, rows)
 }
 

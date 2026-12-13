@@ -8,7 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/easy-gateway/easy-gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
 )
 
 // newModelServer mounts the provider/model routes behind a fake admin session.
@@ -198,6 +198,61 @@ func TestGetProviderModelsIsScoped(t *testing.T) {
 	p2 := read("p2")
 	if len(p2) != 1 || p2[0].ID != "m2" {
 		t.Fatalf("p2 rows wrong: %+v", p2)
+	}
+}
+
+// The model page lists endpoints so the operator can match them to breaker
+// rows. Those must come from the loaded adapter, not from the endpoints_json
+// column: the router re-reads the spec on every rebuild, so the column goes
+// stale as soon as an adapter file changes.
+func TestModelEndpointsComeFromTheLoadedAdapter(t *testing.T) {
+	s, r := newModelServer(t, map[string]*provider.Spec{
+		"cat": {APIVersion: 1, ID: "cat", Name: "Catalogue", BaseURL: "https://api.example.com",
+			Models: []provider.ModelSpec{{
+				ID: "m1", Kind: "chat",
+				Endpoints: []provider.Endpoint{{Format: "openai", Path: "/chat/completions"}},
+			}}},
+	})
+	if w := doJSON(r, "POST", "/api/providers", `{"id":"p1","plugin_id":"cat"}`); w.Code != 200 {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	if w := doCSRF(r, "POST", "/api/providers/p1/models", `{"model_ids":["m1"]}`); w.Code != 200 {
+		t.Fatalf("add: %d %s", w.Code, w.Body.String())
+	}
+
+	// The adapter is edited: it now declares a second, protocol-matching
+	// endpoint. Only the registry knows; the model row still holds the old list.
+	s.Registry.Replace(&provider.Snapshot{Providers: map[string]*provider.LoadedProvider{
+		"cat": {Spec: &provider.Spec{APIVersion: 1, ID: "cat", Name: "Catalogue",
+			BaseURL: "https://api.example.com", Models: []provider.ModelSpec{{
+				ID: "m1", Kind: "chat",
+				Endpoints: []provider.Endpoint{
+					{Format: "openai", Path: "/chat/completions"},
+					{Format: "anthropic", Path: "/anthropic/v1/messages"},
+				},
+			}}}},
+	}})
+
+	var rows []struct {
+		Endpoints []struct {
+			Name   string `json:"name"`
+			Format string `json:"format"`
+			Path   string `json:"path"`
+		} `json:"endpoints"`
+	}
+	w := doJSON(r, "GET", "/api/providers/p1/models", "")
+	if w.Code != 200 {
+		t.Fatalf("get: %d %s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || len(rows[0].Endpoints) != 2 {
+		t.Fatalf("endpoints not taken from the adapter: %s", w.Body.String())
+	}
+	// The breaker key is the endpoint name; the UI matches on it.
+	if got := rows[0].Endpoints[1].Name; got != "anthropic:/anthropic/v1/messages" {
+		t.Fatalf("endpoint name %q, want the breaker's key", got)
 	}
 }
 
