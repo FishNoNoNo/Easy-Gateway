@@ -841,7 +841,7 @@ func (s *Server) hydrateEndpoints(ctx context.Context, rows []store.ModelView) {
 		eps := make([]store.EndpointView, 0, len(model.Endpoints))
 		for _, ep := range model.Endpoints {
 			eps = append(eps, store.EndpointView{
-				Name: ep.NameOrDefault(), Format: ep.FormatOrDefault(),
+				Name: ep.Name, Key: ep.NameOrDefault(), Format: ep.Format,
 				Path: ep.Path, Method: ep.Method,
 			})
 		}

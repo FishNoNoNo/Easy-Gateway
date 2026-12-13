@@ -236,6 +236,7 @@ func TestModelEndpointsComeFromTheLoadedAdapter(t *testing.T) {
 	var rows []struct {
 		Endpoints []struct {
 			Name   string `json:"name"`
+			Key    string `json:"key"`
 			Format string `json:"format"`
 			Path   string `json:"path"`
 		} `json:"endpoints"`
@@ -250,9 +251,57 @@ func TestModelEndpointsComeFromTheLoadedAdapter(t *testing.T) {
 	if len(rows) != 1 || len(rows[0].Endpoints) != 2 {
 		t.Fatalf("endpoints not taken from the adapter: %s", w.Body.String())
 	}
-	// The breaker key is the endpoint name; the UI matches on it.
-	if got := rows[0].Endpoints[1].Name; got != "anthropic:/anthropic/v1/messages" {
-		t.Fatalf("endpoint name %q, want the breaker's key", got)
+	// key is what the breaker registry uses; name is only what the adapter
+	// wrote, and is empty when it named nothing.
+	if got := rows[0].Endpoints[1].Key; got != "anthropic:/anthropic/v1/messages" {
+		t.Fatalf("endpoint key %q, want the breaker's key", got)
+	}
+	if got := rows[0].Endpoints[1].Name; got != "" {
+		t.Fatalf("endpoint name %q, want the declared name (empty here)", got)
+	}
+}
+
+// A non-chat endpoint usually declares no format. The API must report that
+// empty rather than inventing "openai": the page would otherwise label an
+// image/video endpoint with a protocol the adapter never wrote.
+func TestEndpointFormatIsOnlyWhatTheAdapterDeclared(t *testing.T) {
+	_, r := newModelServer(t, map[string]*provider.Spec{
+		"img": {APIVersion: 1, ID: "img", Name: "Images", BaseURL: "https://api.example.com",
+			Models: []provider.ModelSpec{{
+				ID: "gpt-image-2", Kind: "image",
+				Endpoints: []provider.Endpoint{{Path: "/v1/images/generations"}},
+			}}},
+	})
+	if w := doJSON(r, "POST", "/api/providers", `{"id":"p1","plugin_id":"img"}`); w.Code != 200 {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	if w := doCSRF(r, "POST", "/api/providers/p1/models", `{"model_ids":["gpt-image-2"]}`); w.Code != 200 {
+		t.Fatalf("add: %d %s", w.Code, w.Body.String())
+	}
+
+	var rows []struct {
+		Endpoints []struct {
+			Name   string `json:"name"`
+			Key    string `json:"key"`
+			Format string `json:"format"`
+		} `json:"endpoints"`
+	}
+	w := doJSON(r, "GET", "/api/providers/p1/models", "")
+	if w.Code != 200 {
+		t.Fatalf("get: %d %s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || len(rows[0].Endpoints) != 1 {
+		t.Fatalf("unexpected rows: %s", w.Body.String())
+	}
+	ep := rows[0].Endpoints[0]
+	if ep.Format != "" {
+		t.Fatalf("format %q, want empty (the adapter declared none)", ep.Format)
+	}
+	if ep.Key != "openai:/v1/images/generations" {
+		t.Fatalf("key %q, want the breaker's default-format key", ep.Key)
 	}
 }
 

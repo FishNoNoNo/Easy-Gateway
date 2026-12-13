@@ -234,7 +234,11 @@ export interface ProviderKey {  id: string
  * which case requests split by provider weight/priority.
  */
 export interface ModelEndpoint {
+  /** The name the adapter declared, often empty. */
   name: string
+  /** The breaker registry's key: the declared name, else "format:path". */
+  key: string
+  /** Declared wire format; empty means the adapter left it at the default. */
   format: string
   path: string
   method: string

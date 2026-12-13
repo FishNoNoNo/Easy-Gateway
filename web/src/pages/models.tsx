@@ -211,7 +211,7 @@ function EndpointSummary({
 }) {
   const { t } = useTranslation('models')
   const per = model.endpoints.map((ep) =>
-    breakerBy.get(model.provider_id + '/' + model.id + '/' + ep.name))
+    breakerBy.get(model.provider_id + '/' + model.id + '/' + ep.key))
   const tripped = per.filter((b) => b && b.state !== 'closed').length
   if (model.endpoints.length === 0) {
     return <span className="text-xs text-muted-foreground">—</span>
@@ -250,7 +250,7 @@ function ModelDrawer({
   })
 
   const anyTripped = model.endpoints.some((ep) => {
-    const b = breakerBy.get(model.provider_id + '/' + model.id + '/' + ep.name)
+    const b = breakerBy.get(model.provider_id + '/' + model.id + '/' + ep.key)
     return b && b.state !== 'closed'
   })
 
@@ -320,17 +320,20 @@ function ModelDrawer({
         ) : (
           <ul className="divide-y rounded-md border text-sm">
             {model.endpoints.map((ep, i) => {
-              const b = breakerBy.get(model.provider_id + '/' + model.id + '/' + ep.name)
+              const b = breakerBy.get(model.provider_id + '/' + model.id + '/' + ep.key)
               return (
-                <li key={ep.name} className="px-3 py-2.5">
+                <li key={ep.key} className="px-3 py-2.5">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="text-xs text-muted-foreground">#{i + 1}</span>
-                        <span className="font-mono text-xs">{ep.name}</span>
+                        <span className="font-mono text-xs">{ep.name || ep.key}</span>
                       </div>
                       <div className="mt-1 truncate text-xs text-muted-foreground">
-                        {ep.method || 'POST'} · {ep.format || 'openai'} · {ep.path}
+                        {/* An omitted format means the adapter left it default;
+                            non-chat kinds never declare one. Show only what the
+                            adapter actually wrote. */}
+                        {[ep.method || 'POST', ep.format, ep.path].filter(Boolean).join(' · ')}
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">

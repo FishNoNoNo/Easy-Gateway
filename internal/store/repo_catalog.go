@@ -30,10 +30,19 @@ type ModelView struct {
 	Endpoints []EndpointView `json:"endpoints"`
 }
 
-// EndpointView is one endpoint as the model page shows it. Name is the exact
-// key the breaker registry uses for this endpoint.
+// EndpointView is one endpoint as the model page shows it.
+//
+// Name is what the adapter declared, and is often empty. Key is the exact
+// identifier the breaker registry uses for this endpoint (declared name, else
+// "format:path"), so the page can pair an endpoint with its circuit.
+//
+// Format is what the adapter declared, which may also be empty: an omitted
+// format is the openai byte-passthrough default, and for non-chat kinds
+// (image, video, audio) the protocol has no meaning at all, so the page must
+// not claim one.
 type EndpointView struct {
 	Name   string `json:"name"`
+	Key    string `json:"key"`
 	Format string `json:"format"`
 	Path   string `json:"path"`
 	Method string `json:"method"`
