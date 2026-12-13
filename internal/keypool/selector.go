@@ -105,6 +105,13 @@ type Selector struct {
 	rnd   *rand.Rand
 	rndMu sync.Mutex
 
+	// localLease replaces the database lease with an in-process counter. It is
+	// only correct for a single gateway process: with several instances the
+	// database row is what keeps the pool from overcommitting a key.
+	localLease bool
+	leaseMu    sync.Mutex
+	leaseCount map[string]int
+
 	// static disables cooldown/disable bookkeeping for a fixed key list.
 	static bool
 }
@@ -122,6 +129,10 @@ type Config struct {
 	// Bus announces key state changes to other instances. Optional: without
 	// it the local cache is still updated in place.
 	Bus *notify.Bus
+	// LocalLease keeps concurrency accounting in process memory instead of the
+	// database. It removes a transaction per request but is only correct when
+	// one process serves the gateway; leave it off for multi-instance deploys.
+	LocalLease bool
 }
 
 // New creates a selector.
@@ -135,7 +146,8 @@ func New(st *store.Store, box *secure.Box, cfg Config) *Selector {
 	return &Selector{
 		store: st, box: box, log: cfg.Log, instance: cfg.InstanceID, bus: cfg.Bus,
 		leaseTTL: cfg.LeaseTTL, cache: map[string][]*Key{}, rpm: map[string]*rpmWindow{},
-		rnd: rand.New(rand.NewSource(time.Now().UnixNano())),
+		rnd:        rand.New(rand.NewSource(time.Now().UnixNano())),
+		localLease: cfg.LocalLease, leaseCount: map[string]int{},
 	}
 }
 
@@ -145,6 +157,7 @@ func NewStatic(keys map[string][]*Key) *Selector {
 	s := &Selector{
 		cache: keys, rpm: map[string]*rpmWindow{},
 		rnd: rand.New(rand.NewSource(1)), instance: "static", static: true,
+		localLease: true, leaseCount: map[string]int{},
 	}
 	return s
 }
@@ -226,7 +239,7 @@ func (s *Selector) Acquire(ctx context.Context, req SelectReq) (*Key, *Lease, er
 		k, rest := s.pick(candidates)
 		candidates = rest
 		if k.MaxConcurrency > 0 {
-			ok, err := s.store.AcquireLease(ctx, k.ID, s.instance, k.MaxConcurrency, s.leaseTTL)
+			ok, err := s.acquireLease(ctx, k)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -241,16 +254,46 @@ func (s *Selector) Acquire(ctx context.Context, req SelectReq) (*Key, *Lease, er
 		"all keys are at max concurrency").WithScope(protocol.ScopeKey)
 }
 
+// acquireLease takes one concurrency slot for k. With LocalLease it is an
+// in-process counter (O(1), no transaction); otherwise it is the database row
+// that coordinates every instance.
+func (s *Selector) acquireLease(ctx context.Context, k *Key) (bool, error) {
+	if s.localLease {
+		s.leaseMu.Lock()
+		defer s.leaseMu.Unlock()
+		if s.leaseCount[k.ID] >= k.MaxConcurrency {
+			return false, nil
+		}
+		s.leaseCount[k.ID]++
+		return true, nil
+	}
+	return s.store.AcquireLease(ctx, k.ID, s.instance, k.MaxConcurrency, s.leaseTTL)
+}
+
+// releaseLocal frees one in-process slot. Safe on a key that never took one.
+func (s *Selector) releaseLocal(keyID string) {
+	s.leaseMu.Lock()
+	defer s.leaseMu.Unlock()
+	if s.leaseCount[keyID] > 0 {
+		s.leaseCount[keyID]--
+	}
+}
+
 func (s *Selector) makeLease(k *Key) *Lease {
 	var once sync.Once
+	local := s.localLease
 	return &Lease{
 		KeyID: k.ID,
 		Owner: s.instance,
 		Release: func() {
-			if s.store == nil {
-				return // static selector: leases are local no-ops
-			}
 			once.Do(func() {
+				if local {
+					s.releaseLocal(k.ID)
+					return
+				}
+				if s.store == nil {
+					return // static selector: leases are local no-ops
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				if err := s.store.ReleaseLease(ctx, k.ID, s.instance); err != nil {
@@ -259,8 +302,8 @@ func (s *Selector) makeLease(k *Key) *Lease {
 			})
 		},
 		Renew: func(ctx context.Context) error {
-			if s.store == nil {
-				return nil
+			if local || s.store == nil {
+				return nil // an in-process slot needs no renewal
 			}
 			return s.store.RenewLease(ctx, k.ID, s.instance, s.leaseTTL)
 		},

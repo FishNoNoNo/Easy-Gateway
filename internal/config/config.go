@@ -37,6 +37,11 @@ type Config struct {
 	StreamIdle        time.Duration
 	HeartbeatInterval time.Duration
 
+	// KeyLeaseLocal keeps concurrency leases in process memory. It removes a
+	// database transaction per request and is correct for a single instance;
+	// a multi-instance deploy must use the database lease instead.
+	KeyLeaseLocal bool
+
 	JSPoolSize     int
 	JSHookTimeout  time.Duration
 	JSStreamEventT time.Duration
@@ -77,6 +82,7 @@ func Default() Config {
 		ClientDeadline:     300 * time.Second,
 		StreamIdle:         120 * time.Second,
 		HeartbeatInterval:  15 * time.Second,
+		KeyLeaseLocal:      true,
 		JSPoolSize:         PoolSize(runtime.GOMAXPROCS(0)),
 		JSHookTimeout:      200 * time.Millisecond,
 		JSStreamEventT:     5 * time.Millisecond,
@@ -173,6 +179,19 @@ func Load() (Config, error) {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.ClientDeadline = time.Duration(n) * time.Millisecond
 		}
+	}
+	if v, ok := get("STREAM_IDLE_TIMEOUT_MS"); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.StreamIdle = time.Duration(n) * time.Millisecond
+		}
+	}
+	if v, ok := get("HEARTBEAT_INTERVAL_MS"); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.HeartbeatInterval = time.Duration(n) * time.Millisecond
+		}
+	}
+	if v, ok := get("KEY_LEASE_LOCAL"); ok {
+		c.KeyLeaseLocal, _ = strconv.ParseBool(v)
 	}
 	if v, ok := get("JS_POOL_SIZE"); ok {
 		if n, err := strconv.Atoi(v); err == nil {

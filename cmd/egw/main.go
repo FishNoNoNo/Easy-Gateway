@@ -33,11 +33,44 @@ import (
 	"github.com/FishNoNoNo/Easy-Gateway/internal/retry"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/router"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/secure"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/ssrf"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/ui"
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
 )
+
+// newUpstreamHTTPClient builds the outbound client. SSRF is checked twice — once
+// against the literal URL before the call, and again in the dialer on the
+// address it actually connected to. The second check is what defeats DNS
+// rebinding: a name that passed the first check can still resolve to a private
+// address.
+func newUpstreamHTTPClient(allowPrivate bool, headerTO time.Duration) (*http.Client, *http.Transport) {
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   ssrf.Control(allowPrivate),
+	}
+	transport := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         dialer.DialContext,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        200,
+		MaxIdleConnsPerHost: 100,
+		// Cap total connections per host so one upstream cannot exhaust the
+		// process's sockets while another starves.
+		MaxConnsPerHost:       200,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+		// An upstream that accepts the connection but never answers must not park
+		// a goroutine forever. This bounds only the wait for response headers;
+		// streaming after the headers arrive is unaffected.
+		ResponseHeaderTimeout: headerTO,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+	}
+	return &http.Client{Transport: transport}, transport
+}
 
 func main() {
 	resetAdmin := false
@@ -104,18 +137,10 @@ func run(resetAdmin bool) error {
 		return err
 	}
 
-	// HTTP client: one shared transport; SSRF is enforced per dial.
-	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		MaxIdleConns:          200,
-		MaxIdleConnsPerHost:   100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: time.Second,
-		ForceAttemptHTTP2:     true,
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-	}
-	hc := &http.Client{Transport: transport}
+	// HTTP client: one shared transport. SSRF is checked twice — once against the
+	// literal URL before the call, and again in the dialer on the address it
+	// actually connected to (see newUpstreamHTTPClient).
+	hc, transport := newUpstreamHTTPClient(cfg.AllowPrivateUpstream, cfg.UpstreamTimeout)
 	instanceID := newInstanceID()
 
 	registry := provider.NewRegistry()
@@ -123,7 +148,7 @@ func run(resetAdmin bool) error {
 	bus := notify.New(instanceID, log)
 	keys := keypool.New(st, box, keypool.Config{
 		InstanceID: instanceID, Log: log, LeaseTTL: cfg.UpstreamTimeout + 30*time.Second,
-		Bus: bus,
+		Bus: bus, LocalLease: cfg.KeyLeaseLocal,
 	})
 	breaker := retry.NewBreaker(retry.DefaultBreakerConfig())
 	bill, err := billing.NewService(st, log, "billing.wal")
@@ -160,7 +185,7 @@ func run(resetAdmin bool) error {
 		Registry: registry, Router: rt, Keys: keys, Breaker: breaker,
 		Billing: bill, Store: st, Auth: applier, HTTP: hc, Log: log,
 		InstanceID: instanceID, MaxAttempts: cfg.MaxAttempts,
-		UpstreamTO: cfg.UpstreamTimeout, ClientTO: cfg.ClientDeadline,
+		UpstreamTO: cfg.UpstreamTimeout, StreamIdle: cfg.StreamIdle, ClientTO: cfg.ClientDeadline,
 		Heartbeat: cfg.HeartbeatInterval, AllowPrivate: cfg.AllowPrivateUpstream,
 	})
 
@@ -427,9 +452,8 @@ func requestLogger(log *slog.Logger) gin.HandlerFunc {
 
 func metricsHandler(reg *provider.Registry, keys *keypool.Selector) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		body := "easy_gateway_providers_loaded " + itoa(countProviders(reg)) + "\n"
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		_, _ = w.Write([]byte(body))
+		_, _ = w.Write([]byte("easy_gateway_providers_loaded " + itoa(countProviders(reg)) + "\n"))
 	}
 }
 

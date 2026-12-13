@@ -36,6 +36,11 @@ type fxEntry struct {
 type priceEntry struct {
 	snapshot *Snapshot
 	expires  time.Time
+	// adapterPricing is the adapter-declared price the snapshot was built from.
+	// A cached snapshot is only reusable while the adapter still declares the
+	// same price: a hot-reloaded adapter with a new price must not serve the old
+	// rate until the TTL expires.
+	adapterPricing *provider.Pricing
 }
 
 // NewService constructs a billing service.
@@ -67,11 +72,20 @@ type ResolveInput struct {
 
 // Resolve builds a price snapshot: operator override > adapter declaration >
 // zero.
+//
+// The result is cached briefly — overrides and the adapter price alike — so the
+// three Resolve calls one request makes (pricing doc, currency, settle) and the
+// steady stream of requests to the same model share one query.
 func (s *Service) Resolve(ctx context.Context, in ResolveInput) (*Snapshot, error) {
-	// The override cache is short-lived, so a price change lands within a
-	// minute.
+	// Normalise before touching the cache: the stored snapshot always carries
+	// the resolved display currency, so an empty request must compare equal to
+	// "USD" or every call misses.
+	display := in.Display
+	if display == "" {
+		display = "USD"
+	}
 	cacheKey := in.ProviderID + "/" + in.ModelID
-	if v, ok := s.cachedOverride(cacheKey); ok {
+	if v, ok := s.cachedSnapshot(cacheKey, in.SpecPricing, display); ok {
 		return v, nil
 	}
 
@@ -119,7 +133,7 @@ func (s *Service) Resolve(ctx context.Context, in ResolveInput) (*Snapshot, erro
 			pfRate = 1 / usdPerCur
 		}
 	}
-	display := in.Display
+	display = in.Display
 	if display == "" {
 		display = "USD"
 	}
@@ -132,9 +146,9 @@ func (s *Service) Resolve(ctx context.Context, in ResolveInput) (*Snapshot, erro
 	}
 
 	snap := &Snapshot{
-		ProviderID:  in.ProviderID,
-		ModelID:     in.ModelID,
-		PricingJSON: pricingJSON,
+		ProviderID:    in.ProviderID,
+		ModelID:       in.ModelID,
+		PricingJSON:   pricingJSON,
 		Pricing:       ConvertPricing(p, pfRate),
 		PricingFXRate: pfRate,
 		Currency:      currency,
@@ -142,28 +156,57 @@ func (s *Service) Resolve(ctx context.Context, in ResolveInput) (*Snapshot, erro
 		Display:       display,
 		CapturedAt:    time.Now().UnixMilli(),
 	}
-	if hasOverride(ov) {
-		s.storeOverride(cacheKey, snap)
-	}
+	s.storeSnapshot(cacheKey, snap, in.SpecPricing)
 	return snap, nil
 }
 
 func hasOverride(ov *store.PriceOverride) bool { return ov != nil }
 
-func (s *Service) cachedOverride(key string) (*Snapshot, bool) {
+// cachedSnapshot returns a cached price snapshot when it is still fresh, was
+// built from the same adapter price, and answers the same display currency.
+// Caching the no-override case matters more than the override one: it is the
+// common path, and without it every request pays a price_overrides SELECT.
+func (s *Service) cachedSnapshot(key string, specPricing *provider.Pricing, display string) (*Snapshot, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	e, ok := s.priceCache[key]
 	if !ok || time.Now().After(e.expires) {
 		return nil, false
 	}
+	if e.snapshot.Display != display {
+		return nil, false
+	}
+	if !samePricing(e.adapterPricing, specPricing) {
+		return nil, false
+	}
 	return e.snapshot, true
 }
 
-func (s *Service) storeOverride(key string, snap *Snapshot) {
+func (s *Service) storeSnapshot(key string, snap *Snapshot, specPricing *provider.Pricing) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.priceCache[key] = priceEntry{snapshot: snap, expires: time.Now().Add(time.Minute)}
+	s.priceCache[key] = priceEntry{
+		snapshot: snap, expires: time.Now().Add(time.Minute),
+		adapterPricing: specPricing,
+	}
+}
+
+// samePricing reports whether two adapter price declarations are equal. A
+// pointer match is the common case (the spec is immutable until reload); a
+// reloaded spec with the same price must not invalidate the cache.
+func samePricing(a, b *provider.Pricing) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	ab, err1 := json.Marshal(a)
+	bb, err2 := json.Marshal(b)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return string(ab) == string(bb)
 }
 
 func (s *Service) fxRate(ctx context.Context, base, quote string) (float64, error) {

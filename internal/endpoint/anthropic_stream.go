@@ -20,6 +20,13 @@ type AnthropicSSE struct {
 	toolBy   map[int]int // anthropic content block index -> openai tool index
 	nextTool int
 	usage    protocol.Usage
+	// finished records that a terminal frame (message_stop, or an error) was
+	// already emitted, so Finalize does not repeat it.
+	finished bool
+	// finishReason and usageReported capture the stop reason and final usage
+	// from message_delta, for the terminal chunk Finalize may still need.
+	finishReason string
+	usageSent    bool
 }
 
 // NewAnthropicSSE creates a stream converter.
@@ -110,6 +117,8 @@ func (s *AnthropicSSE) Handle(event string, data []byte) (out [][]byte, done boo
 				if u, ok := ev["usage"].(map[string]any); ok {
 					s.usage.Output = usageInt(u, "output_tokens")
 				}
+				s.finishReason = finish
+				s.usageSent = true
 				chunk := s.chunk(map[string]any{}, &finish)
 				chunk["usage"] = map[string]any{
 					"prompt_tokens":     s.usage.Input,
@@ -122,9 +131,11 @@ func (s *AnthropicSSE) Handle(event string, data []byte) (out [][]byte, done boo
 		return nil, false, nil
 
 	case "message_stop":
+		s.finished = true
 		return [][]byte{[]byte("[DONE]")}, true, nil
 
 	case "error":
+		s.finished = true
 		e, _ := ev["error"].(map[string]any)
 		payload, _ := json.Marshal(map[string]any{"error": e})
 		return [][]byte{payload}, true, nil
@@ -132,10 +143,46 @@ func (s *AnthropicSSE) Handle(event string, data []byte) (out [][]byte, done boo
 	return nil, false, nil
 }
 
+// Finalize completes a stream whose upstream ended without its protocol's own
+// terminal event. In the Anthropic case message_stop is missing, so the client
+// would wait forever for [DONE]; a stop chunk is emitted first if
+// message_delta never carried the finish reason, so the client sees the end
+// signal it expects.
+func (s *AnthropicSSE) Finalize() [][]byte {
+	if s.finished {
+		return nil
+	}
+	s.finished = true
+	var out [][]byte
+	if !s.usageSent {
+		finish := s.finishReason
+		if finish == "" {
+			finish = "stop"
+		}
+		chunk := s.chunk(map[string]any{}, &finish)
+		chunk["usage"] = map[string]any{
+			"prompt_tokens":     s.usage.Input,
+			"completion_tokens": s.usage.Output,
+			"total_tokens":      s.usage.Input + s.usage.Output,
+		}
+		out = append(out, mustJSON(chunk))
+	}
+	return append(out, []byte("[DONE]"))
+}
+
 // StreamConverter turns one upstream SSE event into canonical (OpenAI chat
 // chunk) frames. done reports that the upstream stream reached its end.
+//
+// Finalize runs once when the upstream stream ends for any reason. A converter
+// that has not emitted its terminal frame yet must do so there: Anthropic
+// clients wait for message_stop, and an OpenAI client waiting for [DONE] hangs
+// until the connection is closed. The engine calls it on EOF too, not only on
+// the protocol's own end event.
 type StreamConverter interface {
 	Handle(event string, data []byte) (out [][]byte, done bool, err error)
+	// Finalize returns the frames that complete the stream. It is idempotent:
+	// a converter whose protocol end was already seen returns nothing.
+	Finalize() [][]byte
 	Usage() protocol.Usage
 }
 

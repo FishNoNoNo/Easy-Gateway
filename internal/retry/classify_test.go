@@ -88,6 +88,11 @@ func TestRetryAfterParsed(t *testing.T) {
 	if d.Delay != 7*time.Second {
 		t.Fatalf("delay %v", d.Delay)
 	}
+	// The engine reads the value off the error, not the decision, so retry and
+	// cooldown see the same number.
+	if d.Err.RetryAfter != 7*time.Second {
+		t.Fatalf("error retry-after %v", d.Err.RetryAfter)
+	}
 }
 
 func TestBackoffMonotonicWithCap(t *testing.T) {

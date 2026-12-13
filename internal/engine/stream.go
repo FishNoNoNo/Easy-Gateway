@@ -122,6 +122,12 @@ func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req 
 	firstByte := true
 	heartbeat := time.NewTicker(e.cfg.Heartbeat)
 	defer heartbeat.Stop()
+	// idle fires when no frame has arrived for StreamIdle. Closing the upstream
+	// body unblocks the scanner, and the loop marks the record as an interrupted
+	// stream rather than a success. This is what bounds a stalled generation:
+	// the request context itself is only bounded by the client's budget.
+	idle := time.NewTimer(e.cfg.StreamIdle)
+	defer idle.Stop()
 
 	// Passthrough usage is scanned when the adapter declares streamUsage. A
 	// same-format stream is native to the client, so its usage also has to be
@@ -131,7 +137,8 @@ func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req 
 		(ep.FormatOrDefault() == req.Req.ClientFormat && ep.FormatOrDefault() != "openai")
 
 	frames := make(chan sseFrame, 16)
-	go readSSE(ctx, scanner, frames)
+	readErr := make(chan error, 1)
+	go readSSE(ctx, scanner, frames, readErr)
 
 	for {
 		select {
@@ -145,6 +152,19 @@ func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req 
 				rec.ErrorCode = "client_disconnected"
 			}
 			return
+		case <-idle.C:
+			// No frame for a full idle window. Closing the body stops the read
+			// goroutine; the record says the stream was interrupted so a billing
+			// pass can still see what arrived and the client is not left hanging
+			// on a connection that will never produce anything.
+			markStreamError(rec, "upstream_stream_idle", "no upstream frame within the idle window", nil)
+			select {
+			case out <- protocol.StreamEvent{Event: "error", Data: []byte(
+				`{"error":{"code":"upstream_stream_idle","type":"gateway_error","message":"upstream stopped producing tokens"}}`)}:
+			default:
+			}
+			finalizeStream(converter, out)
+			return
 		case <-heartbeat.C:
 			select {
 			case out <- protocol.StreamEvent{Comment: "ping"}:
@@ -152,8 +172,22 @@ func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req 
 			}
 		case f, ok := <-frames:
 			if !ok {
+				// The read goroutine closed the channel. An EOF leaves a converted
+				// stream incomplete unless the converter emits its terminal frame,
+				// and a client waiting for [DONE] would hang; an error means the
+				// upstream body ended mid-frame, which must be recorded, not
+				// reported as success.
+				select {
+				case rerr := <-readErr:
+					markStreamError(rec, "upstream_stream_interrupted",
+						"upstream stream read failed: "+rerr.Error(), nil)
+					return
+				default:
+				}
+				finalizeStream(converter, out)
 				return
 			}
+			idle.Reset(e.cfg.StreamIdle)
 			if firstByte {
 				rec.TTFBMs = int(time.Since(start).Milliseconds())
 				firstByte = false
@@ -182,6 +216,20 @@ func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req 
 				e.maybeScanUsage(f.data, usagePath, costs)
 			}
 		}
+	}
+}
+
+// finalizeStream completes a converted stream on EOF. The upstream may close
+// without its protocol's terminal event (a proxy timeout, a truncated body),
+// and a client waiting for [DONE] or message_stop would then hang. The
+// converter emits whatever it still owes; a stream that already ended returns
+// nothing.
+func finalizeStream(converter endpoint.StreamConverter, out chan<- protocol.StreamEvent) {
+	if converter == nil {
+		return
+	}
+	for _, o := range converter.Finalize() {
+		out <- protocol.StreamEvent{Data: o}
 	}
 }
 
@@ -300,7 +348,7 @@ func intField(m map[string]any, key string) int64 {
 func (e *Engine) finishStream(ctx context.Context, req Request, cand router.Candidate, costs *costState, rec *store.Request, sess *jsengine.Session) {
 	// Settlement runs at the end of the stream whether or not the client is
 	// still attached. beforeSettle gets the last word on price.
-	modelCurrency, modelRate := e.modelCurrency(cand)
+	modelCurrency, modelRate := e.modelCurrency(ctx, cand)
 	if q, rate, err := e.runSettleHook(ctx, sess, &costs.usage, modelCurrency, modelRate); err == nil && q != nil {
 		costs.actual = q.Micros
 		costs.settleOverride = true
@@ -324,8 +372,10 @@ func (e *Engine) finishStream(ctx context.Context, req Request, cand router.Cand
 }
 
 // readSSE parses an SSE byte stream into (event, data) frames. Multi-line
-// data is joined with newlines as the SSE spec requires.
-func readSSE(ctx context.Context, scanner *bufio.Scanner, out chan<- sseFrame) {
+// data is joined with newlines as the SSE spec requires. A read error is
+// reported on the err channel before the frame channel closes, so the loop can
+// tell a clean EOF from a truncated one.
+func readSSE(ctx context.Context, scanner *bufio.Scanner, out chan<- sseFrame, errc chan<- error) {
 	defer close(out)
 	var event string
 	var data []string
@@ -362,6 +412,14 @@ func readSSE(ctx context.Context, scanner *bufio.Scanner, out chan<- sseFrame) {
 			data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
 			continue
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		flush()
+		select {
+		case errc <- err:
+		case <-ctx.Done():
+		}
+		return
 	}
 	flush()
 }

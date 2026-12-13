@@ -22,9 +22,10 @@ import (
 
 // ToResponsesRequest converts a canonical chat request into a Responses
 // request. tool_calls and role:"tool" messages become the flat function_call /
-// function_call_output items the Responses API expects.
-func ToResponsesRequest(body map[string]any, model provider.ModelSpec) (map[string]any, error) {
-	out := map[string]any{"model": model.UpstreamName()}
+// function_call_output items the Responses API expects. modelField names the
+// output key the model goes under (usually "model").
+func ToResponsesRequest(body map[string]any, model provider.ModelSpec, rules provider.RequestRules, modelField string) (map[string]any, error) {
+	out := map[string]any{orDefault(modelField, "model"): model.UpstreamName()}
 
 	// system messages become instructions; they are not part of input.
 	var sys []string
@@ -106,6 +107,14 @@ func ToResponsesRequest(body map[string]any, model provider.ModelSpec) (map[stri
 	}
 	if v, ok := body["tool_choice"]; ok {
 		out["tool_choice"] = chatToResponsesToolChoice(v)
+	}
+	for k, v := range rules.Defaults {
+		if _, exists := out[k]; !exists {
+			out[k] = v
+		}
+	}
+	for _, k := range rules.Remove {
+		delete(out, k)
 	}
 	return out, nil
 }
@@ -311,6 +320,14 @@ type ResponsesSSE struct {
 	model  string
 	usage  protocol.Usage
 	reason string
+	// finished records that a terminal frame was already emitted, so Finalize
+	// does not repeat it.
+	finished bool
+	// sawTool turns the finish reason into tool_calls when the stream carried a
+	// function call but no response.completed.
+	sawTool bool
+	// toolIdx maps a Responses output_index to a stable chat tool index.
+	toolIdx map[int]int
 }
 
 // NewResponsesSSE creates a Responses stream converter.
@@ -341,9 +358,14 @@ func (s *ResponsesSSE) Handle(event string, data []byte) (out [][]byte, done boo
 	case "response.output_item.added":
 		item, _ := ev["item"].(map[string]any)
 		if item != nil && item["type"] == "function_call" {
+			// A Responses stream may carry several function calls — one per
+			// output item. Each gets its own chat tool index so parallel calls
+			// are not merged into one.
+			idx := s.toolIndex(intAt(ev, "output_index"))
+			s.sawTool = true
 			return [][]byte{mustJSON(s.chunk(map[string]any{
 				"tool_calls": []any{map[string]any{
-					"index": 0, "id": item["call_id"], "type": "function",
+					"index": idx, "id": item["call_id"], "type": "function",
 					"function": map[string]any{"name": item["name"], "arguments": ""},
 				}},
 			}, nil))}, false, nil
@@ -355,9 +377,11 @@ func (s *ResponsesSSE) Handle(event string, data []byte) (out [][]byte, done boo
 		if delta == "" {
 			return nil, false, nil
 		}
+		idx := s.toolIndex(intAt(ev, "output_index"))
+		s.sawTool = true
 		return [][]byte{mustJSON(s.chunk(map[string]any{
 			"tool_calls": []any{map[string]any{
-				"index": 0, "function": map[string]any{"arguments": delta},
+				"index": idx, "function": map[string]any{"arguments": delta},
 			}},
 		}, nil))}, false, nil
 
@@ -371,6 +395,7 @@ func (s *ResponsesSSE) Handle(event string, data []byte) (out [][]byte, done boo
 				s.reason = "stop"
 			}
 		}
+		s.finished = true
 		chunk := s.chunk(map[string]any{}, &s.reason)
 		if s.usage.Input != 0 || s.usage.Output != 0 {
 			chunk["usage"] = map[string]any{
@@ -382,11 +407,54 @@ func (s *ResponsesSSE) Handle(event string, data []byte) (out [][]byte, done boo
 		return [][]byte{mustJSON(chunk), []byte("[DONE]")}, true, nil
 
 	case "response.failed", "error":
+		s.finished = true
 		e, _ := ev["error"].(map[string]any)
 		payload, _ := json.Marshal(map[string]any{"error": e})
 		return [][]byte{payload}, true, nil
 	}
 	return nil, false, nil
+}
+
+// toolIndex maps a Responses output_index to a stable chat tool index. Calls
+// arrive interleaved with text items, so the raw output position is not a tool
+// index; a running counter per output item keeps parallel calls distinct.
+func (s *ResponsesSSE) toolIndex(outputIndex int) int {
+	if s.toolIdx == nil {
+		s.toolIdx = map[int]int{}
+	}
+	if idx, ok := s.toolIdx[outputIndex]; ok {
+		return idx
+	}
+	idx := len(s.toolIdx)
+	s.toolIdx[outputIndex] = idx
+	return idx
+}
+
+// Finalize completes a stream whose upstream ended without response.completed
+// or an error event. Without it an OpenAI client waits for [DONE] until the
+// connection drops; the stop chunk carries the reason the stream implied.
+func (s *ResponsesSSE) Finalize() [][]byte {
+	if s.finished {
+		return nil
+	}
+	s.finished = true
+	reason := s.reason
+	if reason == "" {
+		if s.sawTool {
+			reason = "tool_calls"
+		} else {
+			reason = "stop"
+		}
+	}
+	chunk := s.chunk(map[string]any{}, &reason)
+	if s.usage.Input != 0 || s.usage.Output != 0 {
+		chunk["usage"] = map[string]any{
+			"prompt_tokens":     s.usage.Input,
+			"completion_tokens": s.usage.Output,
+			"total_tokens":      s.usage.Input + s.usage.Output,
+		}
+	}
+	return [][]byte{mustJSON(chunk), []byte("[DONE]")}
 }
 
 // Usage returns the accumulated usage.

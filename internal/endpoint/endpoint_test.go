@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
@@ -272,5 +273,170 @@ func TestSwitchable(t *testing.T) {
 		if Switchable(c) {
 			t.Errorf("%s must not switch endpoint", c)
 		}
+	}
+}
+
+// patchRaw must only touch what the rules name: field order and numeric
+// literals of everything else survive, which is the point of the byte-level
+// passthrough.
+func TestPatchRawPreservesBytes(t *testing.T) {
+	raw := []byte(`{"zeta":1.50,"model":"old","messages":[],"alpha":{"b":2,"a":1}}`)
+	out, err := patchRaw(raw, provider.RequestRules{
+		Defaults: map[string]any{"max_tokens": 8192},
+		Remove:   []string{"zeta"},
+	}, "model", "upstream-name", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["model"] != "upstream-name" || doc["max_tokens"].(float64) != 8192 {
+		t.Fatalf("patch not applied: %s", out)
+	}
+	if _, ok := doc["zeta"]; ok {
+		t.Fatal("remove not applied")
+	}
+	// Nested object order must be untouched: no decode/encode round trip.
+	if !strings.Contains(string(out), `"alpha":{"b":2,"a":1}`) {
+		t.Fatalf("nested bytes rewritten: %s", out)
+	}
+}
+
+func TestPatchRawStreamUsage(t *testing.T) {
+	raw := []byte(`{"model":"x","stream":true}`)
+	out, err := patchRaw(raw, provider.RequestRules{}, "model", "m", true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"stream_options":{"include_usage":true}`) {
+		t.Fatalf("stream usage not injected: %s", out)
+	}
+	// The client's own stream_options win.
+	raw = []byte(`{"model":"x","stream":true,"stream_options":{"include_usage":false}}`)
+	out, err = patchRaw(raw, provider.RequestRules{}, "model", "m", true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), `"include_usage":true`) {
+		t.Fatalf("client stream_options overridden: %s", out)
+	}
+}
+
+// A key that contains a dot is a literal key, not a nested path.
+func TestPatchRawEscapesDottedKeys(t *testing.T) {
+	raw := []byte(`{"model":"x","a.b":1}`)
+	out, err := patchRaw(raw, provider.RequestRules{Remove: []string{"a.b"}}, "model", "m", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), `"a.b"`) {
+		t.Fatalf("dotted key not removed: %s", out)
+	}
+}
+
+// An upstream that closes without message_stop must still produce [DONE], or
+// the client waits until its own read times out.
+func TestAnthropicSSEFinalizeOnEOF(t *testing.T) {
+	s := NewAnthropicSSE("claude")
+	if _, _, err := s.Handle("message_start", []byte(`{"type":"message_start","message":{"id":"m1","usage":{"input_tokens":10}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Handle("content_block_delta", []byte(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	frames := s.Finalize()
+	if len(frames) == 0 || string(frames[len(frames)-1]) != "[DONE]" {
+		t.Fatalf("finalize did not end the stream: %q", frames)
+	}
+	// The terminal chunk must carry a finish reason so the client stops.
+	var sawFinish bool
+	for _, f := range frames {
+		if string(f) == "[DONE]" {
+			continue
+		}
+		var chunk map[string]any
+		if err := json.Unmarshal(f, &chunk); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := chunk["choices"].([]any)[0].(map[string]any)["finish_reason"]; ok {
+			sawFinish = true
+		}
+	}
+	if !sawFinish {
+		t.Fatal("finalize emitted no finish reason")
+	}
+	// Idempotent: a stream that already ended owes nothing.
+	if again := s.Finalize(); len(again) != 0 {
+		t.Fatalf("second finalize emitted %q", again)
+	}
+}
+
+// Parallel function calls in a Responses stream must get distinct chat tool
+// indexes, or an OpenAI client merges their arguments.
+func TestResponsesSSEParallelTools(t *testing.T) {
+	c := NewResponsesSSE("gpt-5")
+	_, _, _ = c.Handle("", []byte(`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c1","name":"a"}}`))
+	_, _, _ = c.Handle("", []byte(`{"type":"response.output_item.added","output_index":2,"item":{"type":"function_call","call_id":"c2","name":"b"}}`))
+	outs, _, err := c.Handle("", []byte(`{"type":"response.function_call_arguments.delta","output_index":2,"delta":"{}"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var idx float64 = -1
+	var chunk map[string]any
+	if err := json.Unmarshal(outs[0], &chunk); err != nil {
+		t.Fatal(err)
+	}
+	tc := chunk["choices"].([]any)[0].(map[string]any)["delta"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)
+	idx = tc["index"].(float64)
+	if idx == 0 {
+		t.Fatalf("second call reused index 0: %v", tc)
+	}
+}
+
+func TestResponsesSSEFinalizeOnEOF(t *testing.T) {
+	c := NewResponsesSSE("gpt-5")
+	frames := c.Finalize()
+	if len(frames) == 0 || string(frames[len(frames)-1]) != "[DONE]" {
+		t.Fatalf("finalize did not end the stream: %q", frames)
+	}
+	if again := c.Finalize(); len(again) != 0 {
+		t.Fatalf("second finalize emitted %q", again)
+	}
+}
+
+// Without an explicit max_tokens the model's own output ceiling is the default,
+// so a small model does not get a value it must reject.
+func TestToAnthropicRequestUsesModelMaxOutput(t *testing.T) {
+	m := anthropicModel()
+	m.Limits = &provider.Limits{MaxOutput: 1024}
+	body := map[string]any{"messages": []any{map[string]any{"role": "user", "content": "x"}}}
+	out, err := ToAnthropicRequest(body, m, provider.Endpoint{Format: "anthropic", Path: "/v1/messages"}, "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["max_tokens"] != 1024 {
+		t.Fatalf("max_tokens %v, want the model limit", out["max_tokens"])
+	}
+}
+
+// A portable reasoning_effort must become an Anthropic thinking block on an
+// Anthropic-shaped upstream, and the budget must not exceed max_tokens.
+func TestToAnthropicRequestReasoningEffort(t *testing.T) {
+	body := map[string]any{
+		"messages":         []any{map[string]any{"role": "user", "content": "x"}},
+		"reasoning_effort": "high",
+	}
+	out, err := ToAnthropicRequest(body, anthropicModel(), provider.Endpoint{Format: "anthropic", Path: "/v1/messages"}, "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, ok := out["thinking"].(map[string]any)
+	if !ok || th["type"] != "enabled" {
+		t.Fatalf("thinking not mapped: %v", out["thinking"])
+	}
+	if mt := out["max_tokens"].(int); mt <= th["budget_tokens"].(int) {
+		t.Fatalf("max_tokens %d cannot hold budget %v", mt, th["budget_tokens"])
 	}
 }

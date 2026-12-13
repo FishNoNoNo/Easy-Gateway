@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -102,6 +103,10 @@ type GatewayError struct {
 	// for the request record only: it never reaches a client, and nothing in the
 	// gateway parses it.
 	RawBody []byte
+	// RetryAfter is the Retry-After the upstream asked for, when it sent one.
+	// Key cooldown and the retry loop honour it; zero means the upstream did not
+	// say.
+	RetryAfter time.Duration
 }
 
 func (e *GatewayError) Error() string {
@@ -136,6 +141,9 @@ func (e *GatewayError) WithRawBody(b []byte) *GatewayError { e.RawBody = b; retu
 
 // WithRetriable overrides the default retriable flag.
 func (e *GatewayError) WithRetriable(r bool) *GatewayError { e.Retriable = r; return e }
+
+// WithRetryAfter attaches the upstream's Retry-After.
+func (e *GatewayError) WithRetryAfter(d time.Duration) *GatewayError { e.RetryAfter = d; return e }
 
 // DefaultHTTPStatus maps an error class to the status returned to a client.
 func DefaultHTTPStatus(c ErrorClass) int {

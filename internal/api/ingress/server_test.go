@@ -1,8 +1,8 @@
 package ingress
 
 import (
-	"github.com/gin-gonic/gin"
 	"encoding/json"
+	"github.com/gin-gonic/gin"
 	"io"
 	"log/slog"
 	"net/http"
@@ -159,7 +159,7 @@ func TestWriteStreamKeepAliveIsComment(t *testing.T) {
 
 // TestWriteStreamSplitsMultiLineData: an SSE data field cannot contain a raw
 // newline, or the client sees a truncated payload.
-func TestWriteStreamSplitsMultiLineData(t *testing.T) {
+func TestWriteStreamSplitsMultilineData(t *testing.T) {
 	ch := make(chan protocol.StreamEvent, 1)
 	ch <- protocol.StreamEvent{Data: []byte("{\"a\":\n1}")}
 	close(ch)

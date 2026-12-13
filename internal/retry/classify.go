@@ -72,6 +72,7 @@ func Classify(status int, header http.Header, body any, raw []byte, transportErr
 	if mapping != nil {
 		if d, ok := fromMapping(status, header, body, transportErr, mapping); ok {
 			d.Err.RawBody = raw
+			d.Err.RetryAfter = d.Delay
 			return d
 		}
 	}
@@ -80,6 +81,7 @@ func Classify(status int, header http.Header, body any, raw []byte, transportErr
 	}
 	d := fromStatus(status, header, body)
 	d.Err.RawBody = raw
+	d.Err.RetryAfter = d.Delay
 	return d
 }
 

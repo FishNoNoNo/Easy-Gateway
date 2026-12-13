@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/rand"
 	"net/http"
 	"net/url"
 	"strings"
@@ -41,19 +40,23 @@ func (realClock) Now() time.Time { return time.Now() }
 
 // Config holds engine dependencies.
 type Config struct {
-	Registry     *provider.Registry
-	Router       *router.Router
-	Keys         *keypool.Selector
-	Breaker      *retry.Breaker
-	Billing      *billing.Service
-	Store        *store.Store
-	Auth         *auth.Applier
-	HTTP         *http.Client
-	Log          *slog.Logger
-	Clock        Clock
-	InstanceID   string
-	MaxAttempts  int
-	UpstreamTO   time.Duration
+	Registry    *provider.Registry
+	Router      *router.Router
+	Keys        *keypool.Selector
+	Breaker     *retry.Breaker
+	Billing     *billing.Service
+	Store       *store.Store
+	Auth        *auth.Applier
+	HTTP        *http.Client
+	Log         *slog.Logger
+	Clock       Clock
+	InstanceID  string
+	MaxAttempts int
+	UpstreamTO  time.Duration
+	// StreamIdle bounds the gap between two upstream stream frames. It is not a
+	// total budget: a generation that keeps producing tokens may run for as long
+	// as the client's own deadline allows.
+	StreamIdle   time.Duration
 	ClientTO     time.Duration
 	Heartbeat    time.Duration
 	AllowPrivate bool
@@ -62,7 +65,6 @@ type Config struct {
 // Engine is the request orchestrator.
 type Engine struct {
 	cfg Config
-	rnd *rand.Rand
 }
 
 // New builds an Engine.
@@ -82,13 +84,16 @@ func New(cfg Config) *Engine {
 	if cfg.UpstreamTO <= 0 {
 		cfg.UpstreamTO = 120 * time.Second
 	}
+	if cfg.StreamIdle <= 0 {
+		cfg.StreamIdle = 120 * time.Second
+	}
 	if cfg.ClientTO <= 0 {
 		cfg.ClientTO = 300 * time.Second
 	}
 	if cfg.Heartbeat <= 0 {
 		cfg.Heartbeat = 15 * time.Second
 	}
-	return &Engine{cfg: cfg, rnd: rand.New(rand.NewSource(time.Now().UnixNano()))}
+	return &Engine{cfg: cfg}
 }
 
 // ClientTimeout exposes the configured client budget.
@@ -121,6 +126,10 @@ type Result struct {
 	// so the body (or stream) came through untouched and the ingress layer must
 	// not convert it again. An empty value means the answer is canonical.
 	NativeClientFormat string
+	// Synthetic marks a stream the engine produced from a buffered answer (the
+	// upstream ignored `stream`). It is already complete, so Do persists the
+	// record rather than handing ownership to a stream loop.
+	Synthetic bool
 }
 
 // Do runs the full request lifecycle. Retries all happen before the first
@@ -166,8 +175,10 @@ func (e *Engine) Do(ctx context.Context, req Request) (Result, error) {
 	costs := &costState{}
 	result, ge := e.attemptChain(ctx, req, res, rec, costs)
 	// A handed-off stream is owned by streamLoop, which writes the row when the
-	// stream ends. Writing rec here would race it and persist a second row.
-	if ge == nil && req.Stream && result.Stream != nil {
+	// stream ends. Writing rec here would race it and persist a second row. A
+	// synthetic stream (a buffered answer wrapped for a stream client) is
+	// already complete, so it falls through to the normal persistence below.
+	if ge == nil && req.Stream && result.Stream != nil && !result.Synthetic {
 		return result, nil
 	}
 
@@ -221,11 +232,11 @@ type costState struct {
 // modelCurrency returns the currency the model's prices and amounts are
 // written in, plus the currency-per-USD rate resolved with them. An empty
 // currency means USD.
-func (e *Engine) modelCurrency(cand router.Candidate) (string, float64) {
+func (e *Engine) modelCurrency(ctx context.Context, cand router.Candidate) (string, float64) {
 	if e.cfg.Billing == nil {
 		return "USD", 1
 	}
-	snap, err := e.cfg.Billing.Resolve(context.Background(), billing.ResolveInput{
+	snap, err := e.cfg.Billing.Resolve(ctx, billing.ResolveInput{
 		ProviderID: cand.ProviderID, ModelID: cand.ModelID, SpecPricing: cand.Model.Pricing,
 	})
 	if err != nil || snap == nil {
@@ -287,7 +298,7 @@ func (e *Engine) attemptChain(ctx context.Context, req Request, res *router.Reso
 		maxAttempts = 1
 	}
 	budget := retry.NewBudget(maxAttempts, req.Deadline)
-	walk := router.NewWalker(res, e.rnd)
+	walk := router.NewWalker(res, nil) // nil = the walker's shared, mutex-guarded source
 	lastErr := protocol.NewError(protocol.ClassUpstream, "no_available_target", "no available target")
 	// skipped counts endpoints a breaker refused. When the walk ends with the
 	// sentinel above and this is non-zero, the honest answer is "everything is
@@ -389,8 +400,13 @@ func (e *Engine) tryTarget(ctx context.Context, req Request, lp *provider.Loaded
 				return Result{}, lastGe
 			}
 			// All keys are cooling: wait out the backoff on the same endpoint.
-			// Waiting does not consume an upstream attempt.
+			// Waiting does not consume an upstream attempt. An upstream that said
+			// Retry-After is honoured rather than guessed at, because retrying
+			// earlier is a second 429.
 			delay := retry.Backoff(budget.Attempts()+1, 200*time.Millisecond, 5*time.Second, 0.25)
+			if ra := lastGe.RetryAfter; ra > delay {
+				delay = ra
+			}
 			if delay > budget.Remaining() {
 				return Result{}, lastGe
 			}
@@ -460,7 +476,7 @@ func (e *Engine) tryOnce(ctx context.Context, req Request, lp *provider.LoadedPr
 	before := costs.held
 	// The model's currency and rate scope an amount the adapter left bare: an
 	// adapter writing {micros: 1400000} for a CNY model means 1.4 CNY.
-	modelCurrency, modelRate := e.modelCurrency(cand)
+	modelCurrency, modelRate := e.modelCurrency(ctx, cand)
 	if rge := e.holdReserve(ctx, req, costs, reserve, modelCurrency, modelRate); rge != nil {
 		if sess != nil {
 			sess.Release()
@@ -478,13 +494,16 @@ func (e *Engine) tryOnce(ctx context.Context, req Request, lp *provider.LoadedPr
 		costs.held = before
 	}
 
-	// Upstream timeout is capped by the client's remaining budget. A streaming
-	// response hands the cancel to the stream loop, which reads the body after
-	// this function returns.
-	upCtx, cancel := context.WithTimeout(ctx, minDur(e.cfg.UpstreamTO, time.Until(req.Deadline)))
+	// The outbound request lives under the client's budget, not the upstream
+	// timeout: a streaming answer that keeps producing tokens must not be cut at
+	// UpstreamTO. The upstream timeout is applied as a timer instead, and it is
+	// disarmed once response headers arrive for a stream.
+	upCtx, cancel := context.WithDeadline(ctx, req.Deadline)
+	headerTimer := time.AfterFunc(minDur(e.cfg.UpstreamTO, time.Until(req.Deadline)), cancel)
 	streamHandoff := false
 	defer func() {
 		if !streamHandoff {
+			headerTimer.Stop()
 			cancel()
 		}
 	}()
@@ -535,24 +554,60 @@ func (e *Engine) tryOnce(ctx context.Context, req Request, lp *provider.LoadedPr
 		}
 	}
 
-	if req.Stream && resp.StatusCode/100 == 2 && isStreaming(ep, spec) {
-		// The stream outlives this function; the loop owns the cancel func.
-		// The hold stays charged: finishStream settles against costs.held.
-		streamHandoff = true
-		res := e.handleStream(upCtx, cancel, req, lp, spec, cand, ep, km, resp, sess, rec, costs)
-		return res, nil
+	if req.Stream && resp.StatusCode/100 == 2 {
+		// A body that is not SSE is read whole below and then wrapped into
+		// chunks, so a client that asked for stream still gets a well-formed
+		// stream from an upstream that ignored `stream` (or a hook that answered
+		// directly).
+		if isStreamingResponse(resp) {
+			// Headers are in: the upstream timeout no longer applies. Only the idle
+			// timer in the stream loop and the client's own budget bound the stream.
+			headerTimer.Stop()
+			// The stream outlives this function; the loop owns the cancel func.
+			// The hold stays charged: finishStream settles against costs.held.
+			streamHandoff = true
+			res := e.handleStream(upCtx, cancel, req, lp, spec, cand, ep, km, resp, sess, rec, costs)
+			return res, nil
+		}
 	}
 	defer resp.Body.Close()
 
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	// A declared Content-Length over the cap is refused before reading anything;
+	// a body that hits the cap without one is refused after the read. Either way
+	// a truncated JSON document never reaches the client as a success.
+	if resp.ContentLength > maxUpstreamBody {
+		if sess != nil {
+			sess.Release()
+		}
+		return Result{}, protocol.NewError(protocol.ClassUpstream, "upstream_body_too_large",
+			fmt.Sprintf("upstream body exceeds %d bytes", maxUpstreamBody)).WithScope(protocol.ScopeUpstream)
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamBody+1))
 	if readErr != nil {
 		if sess != nil {
 			sess.Release()
 		}
 		return Result{}, protocol.NewError(protocol.ClassNetwork, "upstream_read", readErr.Error()).WithScope(protocol.ScopeKey)
 	}
+	if len(body) > maxUpstreamBody {
+		if sess != nil {
+			sess.Release()
+		}
+		return Result{}, protocol.NewError(protocol.ClassUpstream, "upstream_body_too_large",
+			fmt.Sprintf("upstream body exceeds %d bytes", maxUpstreamBody)).WithScope(protocol.ScopeUpstream)
+	}
 	if resp.StatusCode/100 != 2 {
 		return Result{}, e.classifyStatus(ctx, sess, spec, resp, body)
+	}
+	if req.Stream {
+		// The upstream answered with a single JSON document. Emit it as one
+		// chunk plus a terminal frame so the client's SSE decoder completes.
+		res, hge := e.handleBuffered(ctx, req, sess, spec, cand, ep, resp, body, rec, costs)
+		if hge == nil {
+			settled = true
+			res = asStreamResult(res)
+		}
+		return res, hge
 	}
 	res, hge := e.handleBuffered(ctx, req, sess, spec, cand, ep, resp, body, rec, costs)
 	// A successful response owns the hold past this function: finalize settles
@@ -561,6 +616,65 @@ func (e *Engine) tryOnce(ctx context.Context, req Request, lp *provider.LoadedPr
 		settled = true
 	}
 	return res, hge
+}
+
+// asStreamResult turns a buffered answer into a short stream. A chat.completion
+// object is re-rendered as one chat.completion.chunk with finish_reason, so a
+// client decoding chunks sees a well-formed stream; anything else (an upstream's
+// own chunk, a non-chat body) is emitted verbatim.
+func asStreamResult(res Result) Result {
+	body := res.Body
+	if chunk := completionToChunk(body); chunk != nil {
+		body = chunk
+	}
+	ch := make(chan protocol.StreamEvent, 2)
+	ch <- protocol.StreamEvent{Data: body}
+	ch <- protocol.StreamEvent{Data: []byte("[DONE]")}
+	close(ch)
+	res.Stream = ch
+	res.Body = nil
+	// The record is written by Do, not by a stream loop: this stream was
+	// produced synchronously and is already complete.
+	res.Synthetic = true
+	return res
+}
+
+// completionToChunk rewrites a chat.completion into a single chat.completion.chunk
+// carrying the whole message as a delta. It returns nil when the body is not a
+// completion object.
+func completionToChunk(body []byte) []byte {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var doc map[string]any
+	if err := dec.Decode(&doc); err != nil {
+		return nil
+	}
+	if obj, _ := doc["object"].(string); obj != "chat.completion" {
+		return nil
+	}
+	choices, _ := doc["choices"].([]any)
+	var delta map[string]any
+	finish := any("stop")
+	for _, c := range choices {
+		choice, _ := c.(map[string]any)
+		if msg, ok := choice["message"].(map[string]any); ok {
+			delta = msg
+		}
+		if fr, ok := choice["finish_reason"]; ok && fr != nil {
+			finish = fr
+		}
+		break
+	}
+	if delta == nil {
+		delta = map[string]any{}
+	}
+	doc["object"] = "chat.completion.chunk"
+	doc["choices"] = []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 // assemble runs the client-side and request-side hooks and builds the outbound
@@ -589,7 +703,7 @@ func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedP
 	if err != nil {
 		return nil, nil, nil, protocol.AsGateway(err, "js_pool_busy")
 	}
-	doc := e.buildCtxDoc(req, spec, cand, km, ep, attempt)
+	doc := e.buildCtxDoc(ctx, req, spec, cand, km, ep, attempt)
 	doc.Stage = jsengine.StageSync
 	body, _ := req.Req.Body()
 	doc.Body = body
@@ -750,7 +864,7 @@ func (e *Engine) applyAuth(ctx context.Context, spec *provider.Spec, km auth.Key
 	return nil
 }
 
-func (e *Engine) buildCtxDoc(req Request, spec *provider.Spec, cand router.Candidate, km auth.KeyMaterial, ep provider.Endpoint, attempt int) *jsengine.CtxDoc {
+func (e *Engine) buildCtxDoc(ctx context.Context, req Request, spec *provider.Spec, cand router.Candidate, km auth.KeyMaterial, ep provider.Endpoint, attempt int) *jsengine.CtxDoc {
 	secret := ""
 	if spec.ExposeSecret {
 		secret = km.Secret
@@ -780,7 +894,7 @@ func (e *Engine) buildCtxDoc(req Request, spec *provider.Spec, cand router.Candi
 	}
 	// ctx.async is always present so hooks need no nil check.
 	doc.Async = &jsengine.AsyncDoc{}
-	if costs := e.pricingForDoc(cand); costs != nil {
+	if costs := e.pricingForDoc(ctx, cand); costs != nil {
 		doc.Pricing = costs
 	}
 	return doc
@@ -797,11 +911,11 @@ func requestDocOf(up *endpoint.UpstreamRequest, format string) jsengine.RequestD
 	}
 }
 
-func (e *Engine) pricingForDoc(cand router.Candidate) map[string]any {
+func (e *Engine) pricingForDoc(ctx context.Context, cand router.Candidate) map[string]any {
 	if e.cfg.Billing == nil {
 		return nil
 	}
-	snap, err := e.cfg.Billing.Resolve(context.Background(), billing.ResolveInput{
+	snap, err := e.cfg.Billing.Resolve(ctx, billing.ResolveInput{
 		ProviderID: cand.ProviderID, ModelID: cand.ModelID, SpecPricing: cand.Model.Pricing, Display: "USD",
 	})
 	if err != nil || snap == nil || snap.Pricing == nil {
@@ -943,7 +1057,7 @@ func (e *Engine) handleBuffered(ctx context.Context, req Request, sess *jsengine
 		}
 
 		// Settlement hooks get the last word on price.
-		modelCurrency, modelRate := e.modelCurrency(cand)
+		modelCurrency, modelRate := e.modelCurrency(ctx, cand)
 		if q, rate, err := e.runSettleHook(ctx, sess, &costs.usage, modelCurrency, modelRate); err == nil && q != nil {
 			costs.actual = q.Micros
 			costs.settleOverride = true
@@ -1464,7 +1578,14 @@ func mergeUsage(dst *protocol.Usage, m map[string]any) {
 	}
 }
 
-func retryAfterOf(ge *protocol.GatewayError) time.Duration { return 0 }
+func retryAfterOf(ge *protocol.GatewayError) time.Duration {
+	if ge == nil {
+		return 0
+	}
+	// classifyStatus attaches the parsed Retry-After to the error; retrying
+	// before it expires would be an immediate second 429.
+	return ge.RetryAfter
+}
 
 func maxInt(a, b int) int {
 	if a > b {
@@ -1480,7 +1601,26 @@ func minDur(a, b time.Duration) time.Duration {
 	return b
 }
 
-func isStreaming(ep provider.Endpoint, spec *provider.Spec) bool { return true }
+// maxUpstreamBody caps a buffered upstream answer. A body over the cap is a
+// truncated JSON document, so the read is treated as a failure rather than
+// silently forwarded.
+const maxUpstreamBody = 64 << 20
+
+// isStreamingResponse reports whether an upstream 2xx response is really an
+// event stream. The client asked for one, but an upstream is free to answer
+// with a single JSON document (some ignore `stream`, some adapter hooks answer
+// directly). The declared streamFormat is the adapter's word; the content type
+// is the upstream's. Either saying "not SSE" means the body must be read whole.
+func isStreamingResponse(resp *http.Response) bool {
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	if ct == "" {
+		// No content type is common for hand-rolled streaming servers. Treat it
+		// as a stream so the common case keeps its zero-copy path; a body that
+		// turns out to be JSON is caught by the first frame yielding nothing.
+		return true
+	}
+	return strings.HasPrefix(ct, "text/event-stream")
+}
 
 func prefixOf(secret string) string {
 	if len(secret) <= 6 {

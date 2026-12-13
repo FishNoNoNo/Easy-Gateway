@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // The no-route handler serves the SPA only for page navigations. Everything
@@ -50,4 +51,30 @@ func TestNoRouteAnswersAPIsWith404(t *testing.T) {
 	if isPageRequest(httptest.NewRequest(http.MethodGet, "/api/typo", nil)) {
 		t.Fatal("API paths must never be treated as page requests")
 	}
+}
+
+// The dialer's control hook must reject a private address at connect time, the
+// second half of the SSRF defence (the first is the literal-URL check).
+func TestUpstreamClientBlocksPrivateDial(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	// allowPrivate=false: loopback must be refused by the dialer, not by the
+	// URL check, so this pins the Control hook being installed.
+	client, transport := newUpstreamHTTPClient(false, time.Second)
+	defer transport.CloseIdleConnections()
+	if _, err := client.Get(srv.URL); err == nil {
+		t.Fatal("dialer allowed a loopback upstream while private upstreams are off")
+	}
+
+	// allowPrivate=true is the self-hosted (vLLM/Ollama) case and must work.
+	client, transport = newUpstreamHTTPClient(true, time.Second)
+	defer transport.CloseIdleConnections()
+	resp, err := client.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("loopback upstream refused while private upstreams are allowed: %v", err)
+	}
+	_ = resp.Body.Close()
 }

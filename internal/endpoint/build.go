@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+
 	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
 )
@@ -23,22 +26,10 @@ type UpstreamRequest struct {
 // BuildUpstream assembles the outbound request for one endpoint.
 //
 // For format=openai the body is byte-passthrough: only the model field is
-// replaced and request.defaults/remove are applied. For format=anthropic the
-// canonical OpenAI-shaped body is converted by Go.
+// replaced and request.defaults/remove are applied, each as a targeted edit on
+// the raw bytes (see patchRaw). For format=anthropic the canonical
+// OpenAI-shaped body is converted by Go.
 func BuildUpstream(req *protocol.CanonicalRequest, spec *provider.Spec, model provider.ModelSpec, ep provider.Endpoint) (*UpstreamRequest, error) {
-	body, err := req.Body()
-	if err != nil {
-		return nil, protocol.NewError(protocol.ClassInvalidRequest, "invalid_json", "request body is not valid JSON")
-	}
-	// format matching the client: the client's own bytes are already in that
-	// shape, so send them instead of round-tripping through the canonical form.
-	// The round trip is not merely wasteful — it drops fields the canonical
-	// shape has no slot for (store, reasoning, thinking blocks, cache_control).
-	directBody, direct := req.ClientWireBody(ep.FormatOrDefault())
-	if direct {
-		body = directBody
-	}
-
 	out := &UpstreamRequest{
 		URL:     joinPath(spec.BaseURL, ep.Path),
 		Method:  orDefault(ep.Method, http.MethodPost),
@@ -59,129 +50,164 @@ func BuildUpstream(req *protocol.CanonicalRequest, spec *provider.Spec, model pr
 
 	rules := mergeRequestRules(model.Request, ep.Request)
 	modelField := orDefault(rules.ModelField, "model")
+	streamUsage := EffectiveBool(model.StreamUsage, ep.StreamUsage)
+
+	// The two byte-passthrough cases never decode the whole document: the model
+	// field, declared defaults, removals and stream_options are applied as
+	// targeted edits on the original bytes. This keeps field order and numeric
+	// literals, and turns the most common request (OpenAI in, OpenAI out) into
+	// a few small splices instead of a full parse + re-encode.
+	//
+	//   - the endpoint's format matches the client's: send the client's bytes;
+	//   - the endpoint speaks openai: send the canonical bytes (identical to the
+	//     client's for an OpenAI client) — but only when there is no model
+	//     conversion to do first.
+	var raw []byte
+	switch {
+	case ep.FormatOrDefault() == req.ClientFormat && len(req.ClientBody) > 0:
+		raw = req.ClientBody
+	case ep.FormatOrDefault() == "openai":
+		raw = req.RawBody
+	}
+	if raw != nil {
+		patched, err := patchRaw(raw, rules, modelField, model.UpstreamName(), req.Stream, streamUsage)
+		if err != nil {
+			return nil, err
+		}
+		out.Body = patched
+		return out, nil
+	}
+
+	body, err := req.Body()
+	if err != nil {
+		return nil, protocol.NewError(protocol.ClassInvalidRequest, "invalid_json", "request body is not valid JSON")
+	}
 
 	// An omitted format means openai passthrough, so non-chat endpoints
 	// (image/video/embedding/audio) need not declare it at all.
 	switch ep.FormatOrDefault() {
-	case "openai":
-		raw, err := json.Marshal(body)
-		if err != nil {
-			return nil, protocol.NewError(protocol.ClassInvalidRequest, "invalid_body", err.Error())
-		}
-		out.Body = applyRules(raw, body, rules, modelField, model.UpstreamName())
-		out.Body = applyStreamUsage(out.Body, body, req.Stream, EffectiveBool(model.StreamUsage, ep.StreamUsage))
 	case "anthropic":
-		if direct {
-			// Already a Messages body: only the model field and the declared
-			// rules apply, exactly as for an openai passthrough.
-			b, err := applyDirect(body, rules, model.UpstreamName(), modelField, "anthropic")
-			if err != nil {
-				return nil, err
-			}
-			out.Body = b
-			break
-		}
 		converted, err := ToAnthropicRequest(body, providerModel(spec, model), ep, modelField)
 		if err != nil {
 			return nil, err
 		}
-		raw, err := json.Marshal(converted)
-		if err != nil {
-			return nil, protocol.NewError(protocol.ClassAdapter, "anthropic_encode", err.Error())
-		}
-		out.Body = applyRules(raw, converted, rules, modelField, model.UpstreamName())
+		out.Body = marshalPatched(converted, rules, modelField, model.UpstreamName())
 	case "responses":
-		if direct {
-			b, err := applyDirect(body, rules, model.UpstreamName(), modelField, "responses")
-			if err != nil {
-				return nil, err
-			}
-			out.Body = b
-			break
-		}
-		converted, err := ToResponsesRequest(body, providerModel(spec, model))
+		converted, err := ToResponsesRequest(body, providerModel(spec, model), rules, modelField)
 		if err != nil {
 			return nil, err
 		}
-		raw, err := json.Marshal(converted)
-		if err != nil {
-			return nil, protocol.NewError(protocol.ClassAdapter, "responses_encode", err.Error())
-		}
-		out.Body = applyRules(raw, converted, rules, modelField, model.UpstreamName())
+		// The converter already set the model field; only the byte-level patch
+		// for defaults/removals remains. Passing the rules again would repeat the
+		// set, which is harmless, but its default map would already have been
+		// consumed by the converter's own call.
+		out.Body = marshalPatched(converted, provider.RequestRules{}, modelField, model.UpstreamName())
+	case "openai":
+		out.Body = marshalPatched(body, rules, modelField, model.UpstreamName())
 	default:
 		return nil, protocol.NewError(protocol.ClassAdapter, "invalid_endpoint", "unknown format "+ep.Format)
 	}
 	return out, nil
 }
 
-// applyDirect rewrites the model field of a body that is already in the target
-// wire shape and applies the declared request rules. The upstream speaks the
-// same protocol, so its model field is the protocol's own; rules.ModelField
-// still wins when an adapter declares one.
-func applyDirect(body map[string]any, r provider.RequestRules, modelName, modelField, format string) ([]byte, error) {
-	raw, err := json.Marshal(body)
+// marshalPatched encodes a fully converted body, then applies any remaining
+// rules with the same byte-level patch as the passthrough path. The converter
+// itself may already have set the model field, so a second set is harmless.
+func marshalPatched(obj map[string]any, rules provider.RequestRules, modelField, modelName string) []byte {
+	raw, err := json.Marshal(obj)
 	if err != nil {
-		return nil, protocol.NewError(protocol.ClassAdapter, format+"_encode", err.Error())
+		return nil
 	}
-	return applyRules(raw, body, r, orDefault(modelField, "model"), modelName), nil
-}
-
-// applyRules sets the model field, merges defaults (existing keys win), and
-// deletes removed keys.
-func applyRules(raw []byte, obj map[string]any, r provider.RequestRules, modelField, modelName string) []byte {
-	if obj == nil {
+	out, err := patchRaw(raw, rules, modelField, modelName, false, false)
+	if err != nil {
 		return raw
 	}
-	changed := false
+	return out
+}
+
+// patchRaw applies the request rules to a JSON document without decoding it.
+// The model field is always replaced; a declared default is written only when
+// the key is absent; a declared removal is deleted; and stream_options is
+// merged when the adapter asks for usage on a streamed request.
+//
+// Editing the raw bytes keeps field order and numeric literals exactly as the
+// client sent them, so the passthrough stays passthrough. A document that is
+// not a JSON object cannot be patched this way and is passed through unchanged;
+// the engine's probe has already rejected a body without a model.
+func patchRaw(raw []byte, r provider.RequestRules, modelField, modelName string, stream, streamUsage bool) ([]byte, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
+	doc := gjson.ParseBytes(raw)
+	if !doc.IsObject() {
+		return raw, nil
+	}
+	out := raw
+	var err error
+	set := func(path string, v any) {
+		if err != nil {
+			return
+		}
+		out, err = sjson.SetBytes(out, escapeSJSONPath(path), v)
+	}
 	if modelField != "" {
-		obj[modelField] = modelName
-		changed = true
+		set(modelField, modelName)
+	}
+	if err != nil {
+		return nil, protocol.NewError(protocol.ClassAdapter, "patch_body", err.Error())
 	}
 	for k, v := range r.Defaults {
-		if _, exists := obj[k]; !exists {
-			obj[k] = v
-			changed = true
+		if !doc.Get(escapeGJSONPath(k)).Exists() {
+			set(k, v)
 		}
+	}
+	if err != nil {
+		return nil, protocol.NewError(protocol.ClassAdapter, "patch_body", err.Error())
 	}
 	for _, k := range r.Remove {
-		if _, exists := obj[k]; exists {
-			delete(obj, k)
-			changed = true
+		path := escapeGJSONPath(k)
+		if !doc.Get(path).Exists() {
+			continue
+		}
+		if err != nil {
+			return nil, protocol.NewError(protocol.ClassAdapter, "patch_body", err.Error())
+		}
+		out, err = sjson.DeleteBytes(out, escapeSJSONPath(k))
+	}
+	// Upstreams that speak the OpenAI wire format only send a usage frame when
+	// asked; without it a passthrough stream reports no tokens and bills zero.
+	// The client's own stream_options win.
+	if stream && streamUsage {
+		if opts := doc.Get("stream_options").Value(); opts == nil {
+			if doc.Get("stream_options.include_usage").Exists() {
+				return out, err
+			}
+			set("stream_options", map[string]any{"include_usage": true})
 		}
 	}
-	if !changed {
-		return raw
-	}
-	b, err := json.Marshal(obj)
 	if err != nil {
-		return raw
+		return nil, protocol.NewError(protocol.ClassAdapter, "patch_body", err.Error())
 	}
-	return b
+	return out, nil
 }
 
-// applyStreamUsage injects stream_options.include_usage when the adapter asks
-// for usage on a streamed request. Upstreams that speak the OpenAI wire format
-// only send a usage frame when asked; without it a passthrough stream reports
-// no tokens and would bill zero. The user's own stream_options win.
-func applyStreamUsage(raw []byte, obj map[string]any, stream, wanted bool) []byte {
-	if !stream || !wanted || obj == nil {
-		return raw
+// escapeSJSONPath escapes the characters sjson treats as path syntax, so a key
+// like "a.b" is addressed literally rather than as a nested path.
+func escapeSJSONPath(p string) string {
+	var b strings.Builder
+	b.Grow(len(p) + 8)
+	for _, r := range p {
+		switch r {
+		case '\\', '.', ':', '*', '?', '|', '@', '#', '[', ']', '{', '}', '(', ')':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
 	}
-	opts, _ := obj["stream_options"].(map[string]any)
-	if opts == nil {
-		opts = map[string]any{}
-		obj["stream_options"] = opts
-	}
-	if _, exists := opts["include_usage"]; exists {
-		return raw
-	}
-	opts["include_usage"] = true
-	b, err := json.Marshal(obj)
-	if err != nil {
-		return raw
-	}
-	return b
+	return b.String()
 }
+
+// escapeGJSONPath is the same escaping for gjson lookups.
+func escapeGJSONPath(p string) string { return escapeSJSONPath(p) }
 
 func mergeRequestRules(model, ep *provider.RequestRules) provider.RequestRules {
 	var out provider.RequestRules

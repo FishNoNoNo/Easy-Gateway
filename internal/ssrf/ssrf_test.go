@@ -41,4 +41,26 @@ func TestControlRejectsPrivateIP(t *testing.T) {
 	if err := c("tcp", "93.184.216.34:443", nil); err != nil {
 		t.Fatalf("public dial blocked: %v", err)
 	}
+	if err := c("tcp", "example.com:443", nil); err == nil {
+		t.Fatal("a dial address must be a literal IP")
+	}
+}
+
+func TestLookupCachedReusesResult(t *testing.T) {
+	// localhost is a literal host in CheckURL, so this exercises the cache
+	// directly. Two calls must return the same slice without a second lookup.
+	a, err := lookupCached("localhost")
+	if err != nil {
+		t.Skipf("localhost does not resolve here: %v", err)
+	}
+	b, err := lookupCached("localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a) != len(b) {
+		t.Fatalf("lengths differ: %d vs %d", len(a), len(b))
+	}
+	if &a[0] != &b[0] {
+		t.Fatal("expected the cached slice to be reused")
+	}
 }

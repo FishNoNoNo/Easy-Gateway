@@ -171,8 +171,11 @@ EG_ADMIN_BOOTSTRAP_PASSWORD=my-new-password ./egw --reset-admin
 | `EG_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 | `EG_LOG_REQUESTS_BODY` | `false` | 是否将请求体写入调用记录 |
 | `EG_RETRY_MAX_ATTEMPTS` | `3` | 单个请求的最大尝试次数 |
-| `EG_UPSTREAM_TIMEOUT_MS` | `120000` | 单次上游请求超时 |
-| `EG_CLIENT_DEADLINE_MS` | `300000` | 客户端请求总预算 |
+| `EG_UPSTREAM_TIMEOUT_MS` | `120000` | 等待上游响应头的超时（不是整条流的预算） |
+| `EG_CLIENT_DEADLINE_MS` | `300000` | 客户端请求总预算（含流式） |
+| `EG_STREAM_IDLE_TIMEOUT_MS` | `120000` | 流式期间两帧之间的最大间隔，超过即判定断流 |
+| `EG_HEARTBEAT_INTERVAL_MS` | `15000` | 流式心跳（SSE 注释帧）间隔 |
+| `EG_KEY_LEASE_LOCAL` | `true` | Key 并发租约放到进程内（单实例）；多实例部署请设为 `false` |
 | `EG_BODY_LIMIT_JSON_MB` | `32` | JSON 请求体上限（MB） |
 | `EG_BODY_LIMIT_MULTIPART_MB` | `200` | multipart 请求体上限（MB） |
 | `EG_JS_POOL_SIZE` | `clamp(4, 4×GOMAXPROCS, 64)` | JS 运行时池大小 |

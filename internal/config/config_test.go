@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 func TestPoolSizeClamp(t *testing.T) {
@@ -27,6 +28,24 @@ func TestLoadDefaultsAndValidate(t *testing.T) {
 	}
 	if len(c.MasterKey) != 32 {
 		t.Fatalf("master key len %d", len(c.MasterKey))
+	}
+	// The stream bounds are configurable; the streaming fix depends on both
+	// being plumbed from the environment.
+	if c.StreamIdle != 120*time.Second || c.HeartbeatInterval != 15*time.Second {
+		t.Fatalf("stream defaults: idle=%v heartbeat=%v", c.StreamIdle, c.HeartbeatInterval)
+	}
+}
+
+func TestLoadStreamTimeouts(t *testing.T) {
+	t.Setenv("EG_MASTER_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	t.Setenv("EG_STREAM_IDLE_TIMEOUT_MS", "45000")
+	t.Setenv("EG_HEARTBEAT_INTERVAL_MS", "5000")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.StreamIdle != 45*time.Second || c.HeartbeatInterval != 5*time.Second {
+		t.Fatalf("idle=%v heartbeat=%v", c.StreamIdle, c.HeartbeatInterval)
 	}
 }
 

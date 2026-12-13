@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -34,6 +35,11 @@ type Server struct {
 	// TestKeySecret authenticates the admin server's playground calls.
 	TestKeySecret []byte
 	Limits        Limits
+
+	// keyCache holds recently authenticated gateway keys. Authentication reads
+	// the database otherwise, on every request.
+	keyCacheOnce sync.Once
+	keyCache     *gwKeyCache
 }
 
 // Limits holds body size caps.
@@ -82,18 +88,37 @@ type Auth struct {
 	KeyID  string
 }
 
+// gatewayKeyCache returns the server's key cache, creating it on first use.
+func (s *Server) gatewayKeyCache() *gwKeyCache {
+	s.keyCacheOnce.Do(func() {
+		s.keyCache = newGWKeyCache(30*time.Second, 4096)
+	})
+	return s.keyCache
+}
+
 func (s *Server) authenticate(c *gin.Context) (*Auth, *protocol.GatewayError) {
 	token, ok := s.gatewayToken(c)
 	if !ok {
 		return nil, protocol.NewError(protocol.ClassAuth, "missing_api_key", "missing bearer token").WithStatus(401)
 	}
 	hash := secure.HashGatewayKey(s.Pepper, token)
-	k, err := s.Store.GetGatewayKeyByHash(c.Request.Context(), hash)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, protocol.NewError(protocol.ClassAuth, "invalid_api_key", "invalid API key").WithStatus(401)
+	cache := s.gatewayKeyCache()
+	k, ok := cache.get(hash)
+	if !ok {
+		var err error
+		k, err = s.Store.GetGatewayKeyByHash(c.Request.Context(), hash)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, protocol.NewError(protocol.ClassAuth, "invalid_api_key", "invalid API key").WithStatus(401)
+			}
+			return nil, protocol.NewError(protocol.ClassGateway, "auth_error", err.Error())
 		}
-		return nil, protocol.NewError(protocol.ClassGateway, "auth_error", err.Error())
+		// Only a row that is actually usable is cached; caching a disabled or
+		// expired key would delay its rejection for a full TTL, and the checks
+		// below already answer those from the row.
+		if k.Status == "active" && (k.ExpiresAt == nil || time.Now().Before(*k.ExpiresAt)) {
+			cache.put(hash, k)
+		}
 	}
 	if k.Status != "active" {
 		return nil, protocol.NewError(protocol.ClassAuth, "key_disabled", "API key is disabled").WithStatus(403)

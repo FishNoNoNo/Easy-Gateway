@@ -291,3 +291,42 @@ func TestOpenAIPassthrough(t *testing.T) {
 		t.Fatalf("response changed: %s %v", out, err)
 	}
 }
+
+// A Claude client's thinking budget must survive the hop to an OpenAI-shaped
+// upstream as a reasoning effort tier, not be dropped.
+func TestAnthropicThinkingBecomesReasoningEffort(t *testing.T) {
+	raw := []byte(`{"model":"claude-x","max_tokens":64,
+	  "thinking":{"type":"enabled","budget_tokens":20000},
+	  "messages":[{"role":"user","content":"hi"}]}`)
+	out, err := ConvertRequest(raw, Anthropic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(out, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["reasoning_effort"] != "high" {
+		t.Fatalf("reasoning_effort %v, want high for a 20k budget", body["reasoning_effort"])
+	}
+
+	// A disabled thinking block carries no strength.
+	raw = []byte(`{"model":"claude-x","max_tokens":64,"thinking":{"type":"disabled"},
+	  "messages":[{"role":"user","content":"hi"}]}`)
+	out, _ = ConvertRequest(raw, Anthropic)
+	body = map[string]any{}
+	_ = json.Unmarshal(out, &body)
+	if _, ok := body["reasoning_effort"]; ok {
+		t.Fatalf("disabled thinking produced an effort: %v", body["reasoning_effort"])
+	}
+}
+
+func TestEffortTiers(t *testing.T) {
+	cases := map[int]string{0: "medium", 1024: "low", 8000: "medium", 32000: "high"}
+	for budget, want := range cases {
+		got := effortFromThinking(map[string]any{"type": "enabled", "budget_tokens": float64(budget)})
+		if got != want {
+			t.Errorf("budget %d -> %q, want %q", budget, got, want)
+		}
+	}
+}

@@ -68,7 +68,51 @@ func anthropicRequest(in map[string]any) (map[string]any, error) {
 	if v, ok := in["tool_choice"]; ok {
 		out["tool_choice"] = anthropicToolChoice(v)
 	}
+	// reasoning_effort is the portable strength control every OpenAI-compatible
+	// upstream understands; thinking.budget_tokens is Anthropic's. Map the
+	// budget onto an effort tier so a cross-format request keeps the intent
+	// instead of silently losing it. An explicit reasoning_effort wins.
+	if _, has := out["reasoning_effort"]; !has {
+		if e := effortFromThinking(in["thinking"]); e != "" {
+			out["reasoning_effort"] = e
+		}
+	}
 	return out, nil
+}
+
+// effortFromThinking maps an Anthropic thinking block onto an OpenAI-style
+// reasoning effort tier. The tiers are deliberately coarse: they describe the
+// intent ("think harder"), not an exact token budget, which cannot be carried
+// across protocols faithfully.
+func effortFromThinking(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	if t, _ := m["type"].(string); t == "disabled" {
+		return ""
+	}
+	budget := 0
+	switch n := m["budget_tokens"].(type) {
+	case float64:
+		budget = int(n)
+	case int:
+		budget = n
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			budget = int(i)
+		}
+	}
+	switch {
+	case budget <= 0:
+		return "medium"
+	case budget < 4096:
+		return "low"
+	case budget < 16384:
+		return "medium"
+	default:
+		return "high"
+	}
 }
 
 // systemText flattens the Messages `system` field: a string or text blocks.

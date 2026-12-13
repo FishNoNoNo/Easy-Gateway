@@ -595,6 +595,149 @@ func TestStreamClientCancelIsRecorded(t *testing.T) {
 	}
 }
 
+// TestStreamIdleTimeoutEndsStream: a generation that stops producing tokens
+// must not hang the client forever. The idle timer closes the stream, records
+// the interruption, and does not report success.
+func TestStreamIdleTimeoutEndsStream(t *testing.T) {
+	release := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"a"}}]}`+"\n\n")
+		fl.Flush()
+		<-release // never send another frame
+	}))
+	defer up.Close()
+	defer close(release)
+
+	st, err := store.Open(context.Background(), store.Config{
+		Driver: string(store.SQLite),
+		DSN:    filepath.Join(t.TempDir(), "idle.db"), Log: testLogger(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	eng := setup(t, map[string]*provider.LoadedProvider{"z": buildProvider(t, "z", zeroJSSrc(up.URL), false)})
+	eng.cfg.Store = st
+	eng.cfg.Billing = nil
+	eng.cfg.StreamIdle = 40 * time.Millisecond
+
+	req := &protocol.CanonicalRequest{Model: "chat-z", Kind: protocol.KindChat, Stream: true}
+	req.SetRawBody([]byte(`{"model":"chat-z","stream":true,"messages":[]}`))
+	start := time.Now()
+	res, err := eng.Do(context.Background(), Request{TraceID: "idle", Req: req, Stream: true})
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	sawError := false
+	for ev := range res.Stream {
+		if ev.Event == "error" {
+			sawError = true
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("idle stream took %v to end", elapsed)
+	}
+	if !sawError {
+		t.Fatal("idle stream must emit an error frame")
+	}
+	row := waitRequestRow(t, st, "idle")
+	if row.Status != "error" || row.ErrorCode != "upstream_stream_idle" {
+		t.Fatalf("status=%q code=%q", row.Status, row.ErrorCode)
+	}
+}
+
+// TestNonSSEStreamAnswerIsWrapped: an upstream that ignores `stream` and
+// answers with one JSON document must still produce a well-formed chunk stream
+// rather than an empty one.
+func TestNonSSEStreamAnswerIsWrapped(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"x","object":"chat.completion","model":"up",` +
+			`"choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],` +
+			`"usage":{"prompt_tokens":4,"completion_tokens":2}}`))
+	}))
+	defer up.Close()
+
+	st, err := store.Open(context.Background(), store.Config{
+		Driver: string(store.SQLite),
+		DSN:    filepath.Join(t.TempDir(), "wrap.db"), Log: testLogger(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	eng := setup(t, map[string]*provider.LoadedProvider{"z": buildProvider(t, "z", zeroJSSrc(up.URL), false)})
+	eng.cfg.Store = st
+	eng.cfg.Billing = nil
+
+	req := &protocol.CanonicalRequest{Model: "chat-z", Kind: protocol.KindChat, Stream: true}
+	req.SetRawBody([]byte(`{"model":"chat-z","stream":true,"messages":[]}`))
+	res, err := eng.Do(context.Background(), Request{TraceID: "wrap", Req: req, Stream: true})
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	var frames []string
+	for ev := range res.Stream {
+		frames = append(frames, string(ev.Data))
+	}
+	if len(frames) != 2 || frames[1] != "[DONE]" {
+		t.Fatalf("frames: %v", frames)
+	}
+	if !strings.Contains(frames[0], `"chat.completion.chunk"`) ||
+		!strings.Contains(frames[0], `"content":"hi"`) {
+		t.Fatalf("chunk not rendered: %s", frames[0])
+	}
+	// The synthetic stream is complete, so Do persists its row and its usage.
+	row := waitRequestRow(t, st, "wrap")
+	if row.InputTokens != 4 || row.OutputTokens != 2 {
+		t.Fatalf("usage not persisted: in=%d out=%d", row.InputTokens, row.OutputTokens)
+	}
+}
+
+// TestOverlongStreamLongerThanUpstreamTimeout: a stream that keeps producing
+// tokens must not be cut at UpstreamTO. The old code handed the same
+// WithTimeout context to the stream loop, so anything past it died mid-answer.
+func TestOverlongStreamLongerThanUpstreamTimeout(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		for i := 0; i < 6; i++ {
+			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"a"}}]}`+"\n\n")
+			fl.Flush()
+			time.Sleep(30 * time.Millisecond)
+		}
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		fl.Flush()
+	}))
+	defer up.Close()
+
+	eng := setup(t, map[string]*provider.LoadedProvider{"z": buildProvider(t, "z", zeroJSSrc(up.URL), false)})
+	eng.cfg.UpstreamTO = 50 * time.Millisecond // shorter than the whole stream
+	eng.cfg.StreamIdle = 5 * time.Second
+
+	req := &protocol.CanonicalRequest{Model: "chat-z", Kind: protocol.KindChat, Stream: true}
+	req.SetRawBody([]byte(`{"model":"chat-z","stream":true,"messages":[]}`))
+	res, err := eng.Do(context.Background(), Request{TraceID: "long", Req: req, Stream: true})
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	n, sawDone := 0, false
+	for ev := range res.Stream {
+		if ev.Event == "error" {
+			t.Fatalf("stream failed with %s", ev.Data)
+		}
+		if string(ev.Data) == "[DONE]" {
+			sawDone = true
+		}
+		n++
+	}
+	if !sawDone || n < 6 {
+		t.Fatalf("stream truncated by the upstream timeout: %d frames, done=%v", n, sawDone)
+	}
+}
+
 // TestStreamKeepAliveIsComment: while the upstream is silent the loop must emit
 // a comment frame, not a data payload the client would try to parse as JSON.
 func TestStreamKeepAliveIsComment(t *testing.T) {

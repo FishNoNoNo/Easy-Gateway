@@ -8,12 +8,69 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync"
+	"syscall"
+	"time"
 )
 
 // ErrBlocked is returned for a disallowed destination.
 type ErrBlocked struct{ Reason string }
 
 func (e *ErrBlocked) Error() string { return "ssrf: " + e.Reason }
+
+// dnsTTL bounds how long a resolved host is trusted. It is short enough that a
+// rebinding attempt is re-resolved regularly, and long enough that a busy
+// provider host costs one lookup per minute rather than one per request.
+const dnsTTL = 60 * time.Second
+
+// maxDNSEntries caps the cache so a request stream naming many distinct hosts
+// cannot grow it without bound.
+const maxDNSEntries = 4096
+
+type dnsEntry struct {
+	ips     []net.IP
+	expires time.Time
+}
+
+var (
+	dnsMu    sync.Mutex
+	dnsCache = map[string]dnsEntry{}
+)
+
+// lookupCached resolves host, reusing a result for dnsTTL. A failed lookup is
+// not cached: the dialer reports the real error.
+func lookupCached(host string) ([]net.IP, error) {
+	now := time.Now()
+	dnsMu.Lock()
+	if e, ok := dnsCache[host]; ok && now.Before(e.expires) {
+		dnsMu.Unlock()
+		return e.ips, nil
+	}
+	dnsMu.Unlock()
+
+	ips, err := net.LookupIP(host)
+	if err != nil {
+		return nil, err
+	}
+	// Copy: the slice is shared with every caller for the TTL.
+	cached := append([]net.IP(nil), ips...)
+	dnsMu.Lock()
+	if len(dnsCache) >= maxDNSEntries {
+		// Drop expired entries; if none expired, drop the whole map rather than
+		// evicting one by one. This is a safety valve, not a hot path.
+		for k, e := range dnsCache {
+			if now.After(e.expires) {
+				delete(dnsCache, k)
+			}
+		}
+		if len(dnsCache) >= maxDNSEntries {
+			dnsCache = map[string]dnsEntry{}
+		}
+	}
+	dnsCache[host] = dnsEntry{ips: cached, expires: now.Add(dnsTTL)}
+	dnsMu.Unlock()
+	return cached, nil
+}
 
 // CheckURL validates scheme and host address ranges.
 func CheckURL(raw string, allowPrivate bool) error {
@@ -39,8 +96,10 @@ func CheckURL(raw string, allowPrivate bool) error {
 		return nil
 	}
 	// Resolve and check every address. The dialer re-checks post-resolution,
-	// so this is a fast rejection, not the only line of defence.
-	ips, err := net.LookupIP(host)
+	// so this is a fast rejection, not the only line of defence. The lookup is
+	// cached: without it every request to a provider pays a DNS round trip,
+	// and a hijacked DNS answer would only be caught by the dialer anyway.
+	ips, err := lookupCached(host)
 	if err != nil {
 		// Let the dial fail naturally rather than leaking DNS details.
 		return nil
@@ -80,10 +139,13 @@ func forbiddenIP(ip net.IP) bool {
 	return false
 }
 
-// Control is the dialer control hook. It receives the raw address string
-// "ip:port" resolved at dial time.
-func Control(allowPrivate bool) func(network, address string, c interface{}) error {
-	return func(network, address string, _ interface{}) error {
+// Control returns the dialer control hook. It receives the raw "ip:port"
+// resolved at dial time, which is the address the connection will actually be
+// made to — so it sees through DNS rebinding, unlike the literal-URL check.
+//
+// The returned function matches net.Dialer.Control.
+func Control(allowPrivate bool) func(network, address string, c syscall.RawConn) error {
+	return func(network, address string, _ syscall.RawConn) error {
 		if allowPrivate {
 			return nil
 		}
@@ -93,6 +155,7 @@ func Control(allowPrivate bool) func(network, address string, c interface{}) err
 		}
 		ip := net.ParseIP(host)
 		if ip == nil {
+			// The dialer hands Control the resolved IP, never a name.
 			return &ErrBlocked{Reason: "dial target is not an IP"}
 		}
 		if forbiddenIP(ip) {

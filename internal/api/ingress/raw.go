@@ -1,8 +1,8 @@
 package ingress
 
 import (
+	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"strings"
 
@@ -71,7 +71,8 @@ func (s *Server) handleRaw(c *gin.Context) {
 //
 // Multi-line data must be re-split into one "data:" line per line: a bare
 // newline inside a frame would end the field, and the client would receive a
-// truncated payload (an unterminated JSON object).
+// truncated payload (an unterminated JSON object). The split runs on the byte
+// slice, so the frame is not copied into a string first.
 func writeStream(c *gin.Context, res engine.Result) {
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
@@ -79,24 +80,42 @@ func writeStream(c *gin.Context, res engine.Result) {
 	c.Header("X-Accel-Buffering", "no")
 	c.Status(res.Status)
 	c.Writer.Flush()
+	w := c.Writer
+	buf := make([]byte, 0, 256)
 	for ev := range res.Stream {
+		buf = buf[:0]
 		if ev.Comment != "" {
-			_, _ = fmt.Fprintf(c.Writer, ": %s\n\n", ev.Comment)
-			c.Writer.Flush()
+			buf = append(buf, ": "...)
+			buf = append(buf, ev.Comment...)
+			buf = append(buf, '\n', '\n')
+			_, _ = w.Write(buf)
+			w.Flush()
 			continue
 		}
 		if ev.Event != "" {
-			_, _ = fmt.Fprintf(c.Writer, "event: %s\n", ev.Event)
+			buf = append(buf, "event: "...)
+			buf = append(buf, ev.Event...)
+			buf = append(buf, '\n')
 		}
 		if len(ev.Data) > 0 {
-			for _, line := range strings.Split(string(ev.Data), "\n") {
-				_, _ = fmt.Fprintf(c.Writer, "data: %s\n", line)
+			rest := ev.Data
+			for {
+				i := bytes.IndexByte(rest, '\n')
+				if i < 0 {
+					buf = append(buf, "data: "...)
+					buf = append(buf, rest...)
+					buf = append(buf, '\n')
+					break
+				}
+				buf = append(buf, "data: "...)
+				buf = append(buf, rest[:i]...)
+				buf = append(buf, '\n')
+				rest = rest[i+1:]
 			}
-			_, _ = io.WriteString(c.Writer, "\n")
-		} else {
-			_, _ = io.WriteString(c.Writer, "\n")
 		}
-		c.Writer.Flush()
+		buf = append(buf, '\n')
+		_, _ = w.Write(buf)
+		w.Flush()
 	}
 }
 

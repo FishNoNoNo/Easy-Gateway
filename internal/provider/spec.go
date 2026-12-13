@@ -69,23 +69,30 @@ type PerUnit struct {
 
 // UsagePath declares where usage lives in an upstream response.
 type UsagePath struct {
-	Input       string            `json:"input,omitempty"`
-	Output      string            `json:"output,omitempty"`
-	Cached      string            `json:"cached,omitempty"`
-	CacheWrite  string            `json:"cacheWrite,omitempty"`
-	Reasoning   string            `json:"reasoning,omitempty"`
+	Input         string            `json:"input,omitempty"`
+	Output        string            `json:"output,omitempty"`
+	Cached        string            `json:"cached,omitempty"`
+	CacheWrite    string            `json:"cacheWrite,omitempty"`
+	Reasoning     string            `json:"reasoning,omitempty"`
 	AudioDuration string            `json:"audioDuration,omitempty"`
-	Chars       string            `json:"chars,omitempty"`
-	Images      string            `json:"images,omitempty"`
-	StreamEvent string            `json:"streamEvent,omitempty"`
-	Headers     map[string]string `json:"headers,omitempty"`
+	Chars         string            `json:"chars,omitempty"`
+	Images        string            `json:"images,omitempty"`
+	StreamEvent   string            `json:"streamEvent,omitempty"`
+	Headers       map[string]string `json:"headers,omitempty"`
 }
 
-// RequestRules adjust the upstream body.
+// RequestRules adjust the upstream body. Interface satisfaction is checked by
+// the endpoint package so it can apply them to either a decoded map or raw
+// bytes.
 type RequestRules struct {
 	ModelField string         `json:"modelField,omitempty"`
 	Defaults   map[string]any `json:"defaults,omitempty"`
 	Remove     []string       `json:"remove,omitempty"`
+}
+
+// IsEmpty reports whether the rules change nothing.
+func (r RequestRules) IsEmpty() bool {
+	return r.ModelField == "" && len(r.Defaults) == 0 && len(r.Remove) == 0
 }
 
 // BusinessError declares how to detect an HTTP-200 business failure.
@@ -144,7 +151,7 @@ type AsyncJobSpec struct {
 		StatusPath   string            `json:"statusPath"`
 		ProgressPath string            `json:"progressPath,omitempty"`
 		ResultPath   string            `json:"resultPath,omitempty"`
-		DurationPath  string            `json:"durationPath,omitempty"`
+		DurationPath string            `json:"durationPath,omitempty"`
 		ErrorPath    string            `json:"errorPath,omitempty"`
 		IntervalMs   int               `json:"intervalMs,omitempty"`
 		TimeoutMs    int               `json:"timeoutMs,omitempty"`

@@ -41,8 +41,21 @@ func ToAnthropicRequest(body map[string]any, model provider.ModelSpec, ep provid
 			}
 		}
 	}
+	if maxTokens == 0 && model.Limits != nil && model.Limits.MaxOutput > 0 {
+		// The model's own output ceiling is the truthful default. A hard-coded
+		// 8192 is above the limit of small models (which then 400 upstream) and
+		// needlessly low for large ones.
+		maxTokens = int(model.Limits.MaxOutput)
+	}
 	if maxTokens == 0 {
 		maxTokens = 8192
+	}
+	// Anthropic rejects a thinking budget that does not leave room for output,
+	// so the budget is folded into max_tokens when it is the larger of the two.
+	if th := thinkingFromEffort(body["reasoning_effort"]); th != nil {
+		if budget, ok := th["budget_tokens"].(int); ok && budget >= maxTokens {
+			maxTokens = budget + 1024
+		}
 	}
 	out["max_tokens"] = maxTokens
 
@@ -64,7 +77,37 @@ func ToAnthropicRequest(body map[string]any, model provider.ModelSpec, ep provid
 	if tc, ok := body["tool_choice"]; ok {
 		out["tool_choice"] = toAnthropicToolChoice(tc)
 	}
+	// reasoning_effort is the portable control; Anthropic wants a thinking
+	// block. Map the tier back onto a budget so strength survives the hop.
+	// An explicit thinking block in the canonical body wins.
+	if _, has := out["thinking"]; !has {
+		if th := thinkingFromEffort(body["reasoning_effort"]); th != nil {
+			out["thinking"] = th
+		}
+	}
+	if v, ok := body["top_k"]; ok {
+		out["top_k"] = v
+	}
 	return out, nil
+}
+
+// thinkingFromEffort maps an OpenAI-style reasoning effort onto an Anthropic
+// thinking block. The budgets are tiers, not a faithful reconstruction; the
+// max_tokens floor is raised so the budget is always valid.
+func thinkingFromEffort(v any) map[string]any {
+	e, _ := v.(string)
+	var budget int
+	switch e {
+	case "minimal", "low":
+		budget = 1024
+	case "medium":
+		budget = 4096
+	case "high":
+		budget = 16384
+	default:
+		return nil
+	}
+	return map[string]any{"type": "enabled", "budget_tokens": budget}
 }
 
 // extractSystem pulls system/developer messages out of the canonical list and
@@ -200,8 +243,8 @@ func toAnthropicTools(v any) any {
 			continue
 		}
 		block := map[string]any{
-			"name":        fn["name"],
-			"description": fn["description"],
+			"name":         fn["name"],
+			"description":  fn["description"],
 			"input_schema": orEmptySchema(fn["parameters"]),
 		}
 		out = append(out, block)

@@ -128,3 +128,40 @@ func TestAcquireWhenAllKeysCooling(t *testing.T) {
 		t.Fatalf("expected key_pool_exhausted, got %+v", ge)
 	}
 }
+
+func TestLocalLeaseCountsAndFrees(t *testing.T) {
+	s := &Selector{
+		cache:      map[string][]*Key{"p": {{ID: "k", ProviderID: "p", Status: "active", Weight: 1, MaxConcurrency: 2}}},
+		rpm:        map[string]*rpmWindow{},
+		rnd:        randForTest(),
+		localLease: true,
+		leaseCount: map[string]int{},
+		instance:   "test",
+	}
+	ctx := context.Background()
+	_, l1, err := s.Acquire(ctx, SelectReq{ProviderID: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, l2, err := s.Acquire(ctx, SelectReq{ProviderID: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both slots are taken; a third request must be refused without a database
+	// round trip.
+	if _, _, err := s.Acquire(ctx, SelectReq{ProviderID: "p"}); err == nil {
+		t.Fatal("overcommitted a local lease")
+	}
+	l1.Release()
+	// Releasing is idempotent and frees exactly one slot.
+	l1.Release()
+	if _, l3, err := s.Acquire(ctx, SelectReq{ProviderID: "p"}); err != nil {
+		t.Fatalf("released slot not reusable: %v", err)
+	} else {
+		l3.Release()
+	}
+	l2.Release()
+	if s.leaseCount["k"] != 0 {
+		t.Fatalf("lease count leaked: %d", s.leaseCount["k"])
+	}
+}
