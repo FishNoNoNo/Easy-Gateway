@@ -160,6 +160,97 @@ func TestBreakerIsolatedPerEndpoint(t *testing.T) {
 	}
 }
 
+func TestBreakerRecordsSuccessFromHalfOpen(t *testing.T) {
+	// The engine used to record only failures, so a recovered endpoint stayed
+	// half-open with its probe slot taken and refused every request.
+	b := NewBreaker(DefaultBreakerConfig())
+	now := time.Unix(1000, 0)
+	b.now = func() time.Time { return now }
+
+	for i := 0; i < 5; i++ {
+		b.Record("p", "m", "e", false)
+	}
+	if b.Allow("p", "m", "e") {
+		t.Fatal("circuit should be open")
+	}
+	now = now.Add(31 * time.Second)
+	if !b.Allow("p", "m", "e") {
+		t.Fatal("half-open should admit one probe")
+	}
+	b.Record("p", "m", "e", true)
+	if !b.Allow("p", "m", "e") {
+		t.Fatal("a recorded success must close the circuit for everyone")
+	}
+}
+
+func TestBreakerStuckProbeExpires(t *testing.T) {
+	// A probe that never reports back (a hung request, a caller that forgot to
+	// record) must not wedge the circuit forever.
+	b := NewBreaker(DefaultBreakerConfig())
+	now := time.Unix(1000, 0)
+	b.now = func() time.Time { return now }
+
+	for i := 0; i < 5; i++ {
+		b.Record("p", "m", "e", false)
+	}
+	now = now.Add(31 * time.Second)
+	if !b.Allow("p", "m", "e") {
+		t.Fatal("half-open should admit one probe")
+	}
+	if b.Allow("p", "m", "e") {
+		t.Fatal("a second probe must wait while one is in flight")
+	}
+	now = now.Add(DefaultBreakerConfig().ProbeTimeout + time.Second)
+	if !b.Allow("p", "m", "e") {
+		t.Fatal("a probe past ProbeTimeout must be replaced")
+	}
+}
+
+func TestResetMatchingClearsEveryEndpointOfAModel(t *testing.T) {
+	b := NewBreaker(DefaultBreakerConfig())
+	for _, ep := range []string{"openai:/a", "anthropic:/b", "responses:/c"} {
+		for i := 0; i < 5; i++ {
+			b.Record("p", "m", ep, false)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		b.Record("other", "m", "openai:/a", false)
+	}
+	if n := b.ResetMatching("p", "m"); n != 3 {
+		t.Fatalf("reset %d circuits, want 3", n)
+	}
+	if n := len(b.Snapshot()); n != 1 {
+		t.Fatalf("%d circuits left, want only the other provider's", n)
+	}
+}
+
+func TestTripsOnlyOnEndpointHealth(t *testing.T) {
+	for _, class := range []protocol.ErrorClass{
+		protocol.ClassNetwork, protocol.ClassTimeout, protocol.ClassRate,
+		protocol.ClassOverload, protocol.ClassUpstream,
+	} {
+		if !Trips(protocol.NewError(class, "x", "")) {
+			t.Fatalf("%s should trip", class)
+		}
+	}
+	for _, class := range []protocol.ErrorClass{
+		protocol.ClassClient, protocol.ClassAuth, protocol.ClassInvalidRequest,
+		protocol.ClassCapability, protocol.ClassContent, protocol.ClassAdapter,
+	} {
+		if Trips(protocol.NewError(class, "x", "")) {
+			t.Fatalf("%s must not trip an endpoint circuit", class)
+		}
+	}
+	// The key pool running dry is not the endpoint's fault, and counting it
+	// would keep the circuit open after the keys cool down.
+	if Trips(protocol.NewError(protocol.ClassRate, "key_pool_exhausted", "")) {
+		t.Fatal("key_pool_exhausted must not trip")
+	}
+	if Trips(nil) {
+		t.Fatal("nil must not trip")
+	}
+}
+
 func TestIsClientCanceled(t *testing.T) {
 	if !IsClientCanceled(context.Canceled) {
 		t.Fatal("context.Canceled should be a client cancel")

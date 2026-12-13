@@ -67,6 +67,17 @@ func (r *Runner) runCreate(ctx context.Context, lp *provider.LoadedProvider, spe
 	call := r.createCall(spec, model, ep, snap.Snapshot)
 
 	res, frozen, ge := r.runStep(ctx, lp, spec, key, base, jsengine.StageCreate, call)
+	if r.cfg.Breaker != nil {
+		// The create POST claimed this endpoint's circuit (Allow); the outcome
+		// closes or trips it. A success is what lets a half-open circuit return
+		// to closed, so it must be recorded, not only failures.
+		ep := breakerEndpoint(model)
+		if ge == nil {
+			r.cfg.Breaker.Record(job.ProviderID, job.ModelID, ep, true)
+		} else if retry.Trips(ge) {
+			r.cfg.Breaker.Record(job.ProviderID, job.ModelID, ep, false)
+		}
+	}
 	if ge != nil {
 		// The create request may already have been accepted upstream. Retrying
 		// could create (and bill) a second task, so a failed create ends the

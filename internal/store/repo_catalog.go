@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"gorm.io/gorm/clause"
@@ -23,6 +24,19 @@ type ModelView struct {
 	Weight       int    `json:"weight"`
 	Priority     int    `json:"priority"`
 	ProviderOK   bool   `json:"provider_ok"`
+	// Endpoints is the declared failover chain. It carries the same fields the
+	// router uses, so the model page can show which endpoint a breaker row
+	// belongs to (breakers are keyed by endpoint name).
+	Endpoints []EndpointView `json:"endpoints"`
+}
+
+// EndpointView is one endpoint as the model page shows it. Name is the exact
+// key the breaker registry uses for this endpoint.
+type EndpointView struct {
+	Name   string `json:"name"`
+	Format string `json:"format"`
+	Path   string `json:"path"`
+	Method string `json:"method"`
 }
 
 // ListModelViews returns every declared model with its visible name and the
@@ -51,6 +65,9 @@ func (s *Store) ListModelViews(ctx context.Context, providerID string) ([]ModelV
 		v := ModelView{
 			ProviderID: m.ProviderID, ID: m.ID, UpstreamID: m.UpstreamID,
 			Alias: m.Alias, Name: m.Name(), Kind: m.Kind, Enabled: m.Enabled,
+		}
+		if len(m.Endpoints) > 0 {
+			_ = json.Unmarshal(m.Endpoints, &v.Endpoints)
 		}
 		if p := byID[m.ProviderID]; p != nil {
 			v.ProviderName = p.DisplayName

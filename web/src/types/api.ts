@@ -233,6 +233,13 @@ export interface ProviderKey {  id: string
  * when set, otherwise the id. Several providers may declare the same name, in
  * which case requests split by provider weight/priority.
  */
+export interface ModelEndpoint {
+  name: string
+  format: string
+  path: string
+  method: string
+}
+
 export interface ModelView {
   provider_id: string
   id: string
@@ -245,6 +252,8 @@ export interface ModelView {
   weight: number
   priority: number
   provider_ok: boolean
+  /** The declared failover chain; each name is the breaker registry's key. */
+  endpoints: ModelEndpoint[]
 }
 
 // ---- users & API keys ----

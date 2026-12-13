@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,6 +211,67 @@ func TestDoInvalidRequestNotRetried(t *testing.T) {
 	}
 	if hits != 1 {
 		t.Fatalf("400 must not be retried, hits=%d", hits)
+	}
+}
+
+// TestDoRejectedRequestDoesNotTripBreaker: a client error says nothing about
+// the endpoint's health. Five of them used to open the circuit for everyone,
+// which then refused every later request with "no available target".
+func TestDoRejectedRequestDoesNotTripBreaker(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		_, _ = w.Write([]byte(`{"error":{"message":"bad params"}}`))
+	}))
+	defer up.Close()
+
+	lp := buildProvider(t, "z", zeroJSSrc(up.URL), false)
+	eng := setup(t, map[string]*provider.LoadedProvider{"z": lp})
+	for i := 0; i < 10; i++ {
+		req := &protocol.CanonicalRequest{Model: "chat-z", Kind: protocol.KindChat}
+		req.SetRawBody([]byte(`{"model":"chat-z"}`))
+		_, _ = eng.Do(context.Background(), Request{Req: req})
+	}
+	if state, _ := eng.cfg.Breaker.State("z", "chat-z", "openai:/chat/completions"); state != retry.StateClosed {
+		t.Fatalf("breaker state %s, want closed after client errors", state)
+	}
+}
+
+// TestDoBreakerClosesAfterRecovery: once an endpoint recovers, the first
+// successful half-open probe must close the circuit. Failures were recorded but
+// successes were not, so the circuit was stuck.
+func TestDoBreakerClosesAfterRecovery(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(503)
+			_, _ = w.Write([]byte(`{"error":{"message":"overloaded"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+	}))
+	defer up.Close()
+
+	lp := buildProvider(t, "z", zeroJSSrc(up.URL), false)
+	eng := setup(t, map[string]*provider.LoadedProvider{"z": lp})
+	for i := 0; i < 5; i++ {
+		req := &protocol.CanonicalRequest{Model: "chat-z", Kind: protocol.KindChat}
+		req.SetRawBody([]byte(`{"model":"chat-z","messages":[]}`))
+		_, _ = eng.Do(context.Background(), Request{Req: req})
+	}
+	if state, _ := eng.cfg.Breaker.State("z", "chat-z", "openai:/chat/completions"); state != retry.StateOpen {
+		t.Fatalf("breaker state %s, want open after overloads", state)
+	}
+	// Force the circuit to half-open without waiting out OpenDuration.
+	eng.cfg.Breaker.Reset("z", "chat-z", "openai:/chat/completions")
+	fail.Store(false)
+	req := &protocol.CanonicalRequest{Model: "chat-z", Kind: protocol.KindChat}
+	req.SetRawBody([]byte(`{"model":"chat-z","messages":[]}`))
+	if _, err := eng.Do(context.Background(), Request{Req: req}); err != nil {
+		t.Fatalf("recovered endpoint failed: %v", err)
+	}
+	if state, _ := eng.cfg.Breaker.State("z", "chat-z", "openai:/chat/completions"); state != retry.StateClosed {
+		t.Fatalf("breaker state %s, want closed after a success", state)
 	}
 }
 

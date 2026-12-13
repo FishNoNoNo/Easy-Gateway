@@ -123,6 +123,9 @@ export const api = {
   // breakers / settings / fx / audit
   breakers: () => request<Breaker[]>('GET', '/api/breaks'),
   resetBreaker: (b: Partial<Breaker>) => request<{ ok: string }>('POST', '/api/breaks/reset', b),
+  /** Clears every endpoint circuit of one provider or model in one call. */
+  resetBreakers: (b: { provider_id?: string; model_id?: string }) =>
+    request<{ ok: string; reset: number }>('POST', '/api/breaks/reset-matching', b),
   settings: () => request<Settings>('GET', '/api/settings'),
   patchSettings: (s: Settings) => request<{ ok: string }>('PATCH', '/api/settings', s),
   fx: (base = 'USD', quote = 'CNY') => request<FXRate>('GET', `/api/fx${qs({ base, quote })}`),

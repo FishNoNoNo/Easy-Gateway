@@ -1,19 +1,35 @@
 {
   "title": "Models",
-  "description": "Every model added by a provider. The public name defaults to the model ID; with an alias set, only the alias is exposed. Add models from the provider drawer's plugin catalogue.",
+  "description": "Every model added by a provider. The public name defaults to the model ID; with an alias set, only the alias is exposed. Click a row to inspect its endpoints and breaker state.",
   "searchPlaceholder": "Search models or providers",
   "refresh": "Refresh",
   "summary": "{{models}} models / {{names}} public names",
   "empty": "No models yet. Load a provider adapter and they appear automatically.",
   "updatedFailed": "Update failed",
+  "endpointCount": "{{count}} endpoint(s)",
+  "endpointsTripped": "{{count}} not closed",
+  "resetBreaker": "Reset breakers",
+  "breakerReset": "Reset {{count}} endpoint(s)",
+  "breakerResetFailed": "Reset failed",
   "columns": {
     "name": "Public name",
     "originalName": "Original {{id}}",
     "provider": "Provider",
     "kind": "Kind",
+    "endpoints": "Endpoints",
     "targets": "Targets",
     "providersWith": "{{count}} providers",
     "routing": "Weight / priority",
     "enabled": "Enabled"
+  },
+  "drawer": {
+    "providerLine": "{{provider}} · upstream {{upstream}}",
+    "kind": "Kind",
+    "status": "Enabled",
+    "endpoints": "Endpoints",
+    "endpointsHint": "Tried in array order; each endpoint has its own circuit breaker",
+    "noEndpoints": "This model declares no endpoint (hooks implement the call)",
+    "fails": "{{n}} consecutive failures",
+    "resetHint": "Once the upstream recovers, reset its breakers to let the model serve again without a restart."
   }
 }

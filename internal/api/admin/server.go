@@ -114,6 +114,7 @@ func (s *Server) Routes(r *gin.Engine) {
 	admin.PATCH("/users/:id", s.RequireCSRF(), s.handlePatchUser)
 	admin.GET("/breaks", s.handleBreakers)
 	admin.POST("/breaks/reset", s.RequireCSRF(), s.handleResetBreaker)
+	admin.POST("/breaks/reset-matching", s.RequireCSRF(), s.handleResetBreakers)
 	admin.GET("/settings", s.handleSettings)
 	admin.PATCH("/settings", s.RequireCSRF(), s.handlePatchSettings)
 	admin.GET("/audit", s.handleAudit)
@@ -1416,6 +1417,26 @@ func (s *Server) handleResetBreaker(c *gin.Context) {
 	s.Breaker.Reset(body.ProviderID, body.ModelID, body.Endpoint)
 	s.audit(c, sess, "breaker.reset", body.ProviderID+"/"+body.ModelID, body)
 	writeJSON(c, 200, map[string]string{"ok": "true"})
+}
+
+// handleResetBreakers clears circuits for a provider or a whole model, which is
+// what an operator actually wants: a tripped model shows up as several rows
+// (one per endpoint) and resetting them one by one is busywork. The free-form
+// fields of the single-circuit route stay available for one specific endpoint.
+func (s *Server) handleResetBreakers(c *gin.Context) {
+	sess := CurrentSession(c)
+	var body struct {
+		ProviderID string `json:"provider_id"`
+		ModelID    string `json:"model_id"`
+	}
+	_ = json.NewDecoder(c.Request.Body).Decode(&body)
+	if body.ProviderID == "" && body.ModelID == "" {
+		writeJSON(c, 400, map[string]string{"error": "provider_id or model_id is required"})
+		return
+	}
+	n := s.Breaker.ResetMatching(body.ProviderID, body.ModelID)
+	s.audit(c, sess, "breaker.reset_matching", body.ProviderID+"/"+body.ModelID, body)
+	writeJSON(c, 200, map[string]any{"ok": "true", "reset": n})
 }
 
 func (s *Server) handlePatchSettings(c *gin.Context) {

@@ -289,6 +289,10 @@ func (e *Engine) attemptChain(ctx context.Context, req Request, res *router.Reso
 	budget := retry.NewBudget(maxAttempts, req.Deadline)
 	walk := router.NewWalker(res, e.rnd)
 	lastErr := protocol.NewError(protocol.ClassUpstream, "no_available_target", "no available target")
+	// skipped counts endpoints a breaker refused. When the walk ends with the
+	// sentinel above and this is non-zero, the honest answer is "everything is
+	// tripped", not "no target" — the operator can reset it.
+	skipped := 0
 
 	for {
 		// A candidate whose adapter is gone cannot serve anything; the walker
@@ -310,16 +314,26 @@ func (e *Engine) attemptChain(ctx context.Context, req Request, res *router.Reso
 		}
 		for epIdx, ep := range endpoints {
 			if !e.cfg.Breaker.Allow(cand.ProviderID, cand.ModelID, ep.NameOrDefault()) {
+				skipped++
 				continue
 			}
 			// Key exclusions are per endpoint: a key that failed on one
 			// endpoint may still work on a different host/protocol.
 			result, ge := e.tryTarget(ctx, req, lp, cand, ep, epIdx, map[string]bool{}, budget, rec, costs)
 			if ge == nil {
+				// A success is what closes a half-open circuit. Recording only
+				// failures left every tripped endpoint either open or stuck
+				// probing, so a recovered upstream stayed unusable.
+				e.cfg.Breaker.Record(cand.ProviderID, cand.ModelID, ep.NameOrDefault(), true)
 				return result, nil
 			}
 			lastErr = ge
-			e.cfg.Breaker.Record(cand.ProviderID, cand.ModelID, ep.NameOrDefault(), false)
+			// Only failures that say the endpoint itself is unhealthy count.
+			// A 400/401 says the request or the credential is wrong, and it
+			// would trip the circuit for every other client.
+			if retry.Trips(ge) {
+				e.cfg.Breaker.Record(cand.ProviderID, cand.ModelID, ep.NameOrDefault(), false)
+			}
 			// A class that is not switchable is final: another endpoint of the
 			// same model shares the failure (a rejected request stays rejected).
 			if !endpoint.Switchable(ge.Class) || !budget.CanAttempt() {
@@ -332,6 +346,11 @@ func (e *Engine) attemptChain(ctx context.Context, req Request, res *router.Reso
 				break
 			}
 		}
+	}
+	if skipped > 0 && lastErr.Code == "no_available_target" {
+		return Result{}, protocol.NewError(protocol.ClassOverload, "all_endpoints_open",
+			"every endpoint of this model is circuit-broken; reset it once the upstream recovers").
+			WithStatus(503)
 	}
 	return Result{}, lastErr
 }

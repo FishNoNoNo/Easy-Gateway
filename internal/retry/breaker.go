@@ -3,7 +3,30 @@ package retry
 import (
 	"sync"
 	"time"
+
+	"github.com/easy-gateway/easy-gateway/internal/protocol"
 )
+
+// Trips reports whether a failure is evidence about the endpoint's health, as
+// opposed to the request, the credential, the key pool or the adapter. Only
+// such failures move a circuit breaker: a client's 400 or a rejected key does
+// not say whether the host is up, and a pool with every key cooling says the
+// keys need time, not that the endpoint is broken. Letting either count would
+// trip the circuit for every other client and keep it tripped after recovery.
+func Trips(ge *protocol.GatewayError) bool {
+	if ge == nil {
+		return false
+	}
+	if ge.Code == "key_pool_exhausted" || ge.Code == "quota_exceeded" {
+		return false
+	}
+	switch ge.Class {
+	case protocol.ClassNetwork, protocol.ClassTimeout, protocol.ClassRate,
+		protocol.ClassOverload, protocol.ClassUpstream:
+		return true
+	}
+	return false
+}
 
 // BreakerState is the circuit state of one endpoint.
 type BreakerState int
@@ -38,6 +61,10 @@ type BreakerConfig struct {
 	Window time.Duration
 	// OpenDuration is how long to stay open before half-opening.
 	OpenDuration time.Duration
+	// ProbeTimeout is how long one half-open probe may run before its slot is
+	// handed back. A probe that never answers would otherwise leave the circuit
+	// half-open, probing, and refusing every request until a restart.
+	ProbeTimeout time.Duration
 }
 
 // DefaultBreakerConfig returns the standard thresholds.
@@ -48,6 +75,7 @@ func DefaultBreakerConfig() BreakerConfig {
 		MinSamples:          10,
 		Window:              30 * time.Second,
 		OpenDuration:        30 * time.Second,
+		ProbeTimeout:        2 * time.Minute,
 	}
 }
 
@@ -63,6 +91,10 @@ type breakerData struct {
 	consecFails  int
 	samples      []callSample
 	probing      bool
+	// probedAt is when the in-flight half-open probe was admitted. A probe that
+	// neither succeeds nor fails within ProbeTimeout is treated as lost, so one
+	// stuck request cannot close the circuit for everyone else.
+	probedAt time.Time
 }
 
 type callSample struct {
@@ -106,20 +138,28 @@ func (b *Breaker) Allow(providerID, modelID, endpoint string) bool {
 		if now.Sub(d.openedAt) >= b.cfg.OpenDuration {
 			d.state = StateHalfOpen
 			d.probing = true
+			d.probedAt = now
 			return true
 		}
 		return false
 	case StateHalfOpen:
 		if d.probing {
-			return false
+			// A probe that never reported back is not allowed to wedge the
+			// circuit: after ProbeTimeout the slot is handed to the next caller.
+			if b.cfg.ProbeTimeout <= 0 || now.Sub(d.probedAt) < b.cfg.ProbeTimeout {
+				return false
+			}
 		}
 		d.probing = true
+		d.probedAt = now
 		return true
 	}
 	return true
 }
 
-// Record reports the outcome of a call.
+// Record reports the outcome of a call. Success is recorded as well as failure:
+// without it a half-open circuit whose probe succeeded could never close and
+// would refuse every later request until the process restarted.
 func (b *Breaker) Record(providerID, modelID, endpoint string, ok bool) {
 	k := breakerKey{providerID, modelID, endpoint}
 	b.mu.Lock()
@@ -211,6 +251,32 @@ func (b *Breaker) Reset(providerID, modelID, endpoint string) {
 		return
 	}
 	delete(b.m, breakerKey{providerID, modelID, endpoint})
+}
+
+// ResetMatching clears every circuit whose provider and model match. An empty
+// provider or model matches anything, so the admin UI can reset a whole model
+// (every endpoint) rather than one row at a time. It returns how many circuits
+// were removed.
+func (b *Breaker) ResetMatching(providerID, modelID string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if providerID == "" && modelID == "" {
+		n := len(b.m)
+		b.m = map[breakerKey]*breakerData{}
+		return n
+	}
+	n := 0
+	for k := range b.m {
+		if providerID != "" && k.providerID != providerID {
+			continue
+		}
+		if modelID != "" && k.modelID != modelID {
+			continue
+		}
+		delete(b.m, k)
+		n++
+	}
+	return n
 }
 
 // Snapshot lists every circuit for the admin UI.

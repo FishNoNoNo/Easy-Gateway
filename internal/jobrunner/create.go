@@ -46,6 +46,7 @@ func (r *Runner) Create(ctx context.Context, in CreateInput) (*CreateOutcome, *p
 	}
 	walk := router.NewWalker(in.Resolution, nil)
 	lastErr := protocol.NewError(protocol.ClassUpstream, "no_available_target", "no available target")
+	skipped := 0
 
 	for {
 		cand, ok := walk.Next(func(c router.Candidate) bool {
@@ -54,6 +55,15 @@ func (r *Runner) Create(ctx context.Context, in CreateInput) (*CreateOutcome, *p
 		})
 		if !ok {
 			break
+		}
+		// The task path used to ignore the breaker entirely: a tripped model
+		// stayed out of the sync engine, yet every task POST still queued work
+		// for it. Claim the half-open probe here like the engine does; the
+		// settle side records the outcome.
+		if r.cfg.Breaker != nil &&
+			!r.cfg.Breaker.Allow(cand.ProviderID, cand.ModelID, breakerEndpoint(cand.Model)) {
+			skipped++
+			continue
 		}
 		out, sent, ge := r.tryCreate(ctx, in, cand)
 		if ge == nil {
@@ -69,7 +79,20 @@ func (r *Runner) Create(ctx context.Context, in CreateInput) (*CreateOutcome, *p
 			return nil, ge
 		}
 	}
+	if skipped > 0 && lastErr.Code == "no_available_target" {
+		return nil, protocol.NewError(protocol.ClassOverload, "all_endpoints_open",
+			"every endpoint of this model is circuit-broken; reset it once the upstream recovers").
+			WithStatus(503)
+	}
 	return nil, lastErr
+}
+
+// breakerEndpoint names the circuit a task's first upstream call belongs to.
+// The task path always dials the model's first endpoint (EffectiveEndpoints[0]),
+// so the key must be that endpoint's name or it would never match the sync
+// path's circuits.
+func breakerEndpoint(model provider.ModelSpec) string {
+	return model.EffectiveEndpoints()[0].NameOrDefault()
 }
 
 // tryCreate runs the client side of one target: onClientRequest, reservation,
