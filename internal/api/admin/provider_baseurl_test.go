@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/easy-gateway/easy-gateway/internal/provider"
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 	"github.com/gin-gonic/gin"
 )
 

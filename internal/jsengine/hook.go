@@ -1,6 +1,6 @@
 package jsengine
 
-import "github.com/easy-gateway/easy-gateway/internal/protocol"
+import "github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
 
 // The adapter lifecycle has seven hooks. Every upstream call — whether it is
 // the client's own request, a worker poll, or an upstream callback — runs the

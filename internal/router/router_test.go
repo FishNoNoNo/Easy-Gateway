@@ -4,9 +4,9 @@ import (
 	"math/rand"
 	"testing"
 
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
-	"github.com/easy-gateway/easy-gateway/internal/provider"
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 func loadedProvider(id string, models ...provider.ModelSpec) *provider.LoadedProvider {

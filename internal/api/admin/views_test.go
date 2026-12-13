@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 // TestJSONColumnsMarshalAsDocument is the core guarantee of the JSON columns:

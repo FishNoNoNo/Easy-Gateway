@@ -6,11 +6,11 @@ import (
 	"errors"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/billing"
-	"github.com/easy-gateway/easy-gateway/internal/jsengine"
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
-	"github.com/easy-gateway/easy-gateway/internal/provider"
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/billing"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/jsengine"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 // This file owns the task end: terminal state, pricing, refunds and the row

@@ -8,11 +8,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/easy-gateway/easy-gateway/internal/engine"
-	"github.com/easy-gateway/easy-gateway/internal/inbound"
-	"github.com/easy-gateway/easy-gateway/internal/logx"
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
-	"github.com/easy-gateway/easy-gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/engine"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/inbound"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/logx"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
 )
 
 // This file owns the two routes that do not follow the canonical decode: the

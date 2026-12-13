@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/easy-gateway/easy-gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
 )
 
 func TestApplyBearerHeaderQueryBasic(t *testing.T) {

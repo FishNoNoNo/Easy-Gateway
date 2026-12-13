@@ -12,14 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/auth"
-	"github.com/easy-gateway/easy-gateway/internal/jsengine"
-	"github.com/easy-gateway/easy-gateway/internal/keypool"
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
-	"github.com/easy-gateway/easy-gateway/internal/provider"
-	"github.com/easy-gateway/easy-gateway/internal/retry"
-	"github.com/easy-gateway/easy-gateway/internal/router"
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/auth"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/jsengine"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/keypool"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/retry"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/router"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 func testLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }

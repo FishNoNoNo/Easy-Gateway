@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
 )
 
 func decode(t *testing.T, raw []byte) map[string]any {

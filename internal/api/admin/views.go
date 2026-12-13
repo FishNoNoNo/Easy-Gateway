@@ -3,7 +3,7 @@ package admin
 import (
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 // The JSON columns are json.RawMessage, so they marshal as the document they

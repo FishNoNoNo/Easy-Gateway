@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 // syncVideoAdapter has no async declaration: one POST is the whole generation.

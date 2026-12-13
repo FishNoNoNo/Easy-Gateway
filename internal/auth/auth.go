@@ -21,9 +21,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/provider"
-	"github.com/easy-gateway/easy-gateway/internal/secure"
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/secure"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 // Applier injects auth material into an outbound request.

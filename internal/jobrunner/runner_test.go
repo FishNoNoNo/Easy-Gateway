@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/provider"
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 // TestRunBoundsConcurrency checks that at most Workers polls run at once.

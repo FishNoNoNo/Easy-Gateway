@@ -3,8 +3,8 @@ package billing
 import (
 	"testing"
 
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
-	"github.com/easy-gateway/easy-gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
 )
 
 func f(v float64) *float64 { return &v }

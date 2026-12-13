@@ -8,7 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/easy-gateway/easy-gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
 )
 
 // TestPatchModelWithSlashInID covers a model id containing slashes.

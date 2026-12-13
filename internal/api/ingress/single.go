@@ -8,10 +8,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/easy-gateway/easy-gateway/internal/engine"
-	"github.com/easy-gateway/easy-gateway/internal/inbound"
-	"github.com/easy-gateway/easy-gateway/internal/logx"
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/engine"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/inbound"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/logx"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
 )
 
 // This file owns the ordinary one-request-one-answer endpoints: chat,

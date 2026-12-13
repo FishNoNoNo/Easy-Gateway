@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/jsengine"
-	"github.com/easy-gateway/easy-gateway/internal/provider"
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/jsengine"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 // newPinnedJob builds a job whose snapshot recorded baseURL at creation, backed

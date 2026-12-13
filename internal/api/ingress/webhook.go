@@ -9,9 +9,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/easy-gateway/easy-gateway/internal/jobrunner"
-	"github.com/easy-gateway/easy-gateway/internal/logx"
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/jobrunner"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/logx"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
 )
 
 // handleWebhook receives an upstream task callback. The path token is the

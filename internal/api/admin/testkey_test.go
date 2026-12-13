@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/easy-gateway/easy-gateway/internal/secure"
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/secure"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 func testBox(t *testing.T) *secure.Box {

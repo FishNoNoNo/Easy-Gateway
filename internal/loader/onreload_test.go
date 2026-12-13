@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/easy-gateway/easy-gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
 )
 
 // OnReload must fire after LoadAll: it is the hook the router rebuild hangs

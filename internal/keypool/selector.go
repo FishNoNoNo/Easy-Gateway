@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/notify"
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
-	"github.com/easy-gateway/easy-gateway/internal/secure"
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/notify"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/secure"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 // ErrExhausted means no key in the pool can serve the request right now.

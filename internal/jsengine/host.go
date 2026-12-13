@@ -11,7 +11,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
 	"github.com/grafana/sobek"
 )
 

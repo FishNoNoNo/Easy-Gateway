@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/easy-gateway/easy-gateway/internal/jsengine"
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/jsengine"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 // TestJobKindComesFromSnapshot: object comes from the snapshot kind.

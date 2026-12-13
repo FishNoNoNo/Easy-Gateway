@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
 )
 
 // responsesRequest converts an OpenAI Responses request into a canonical

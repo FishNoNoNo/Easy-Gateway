@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 // TestTypesContract parses web/src/types/api.ts and compares each exported

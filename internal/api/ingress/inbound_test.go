@@ -9,7 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 // TestAnthropicRouteAcceptsXAPIKey: Claude Code authenticates with x-api-key,

@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
 )
 
 // ResolvedPricing is the post-conversion price table. Per-token prices are

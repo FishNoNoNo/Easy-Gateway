@@ -7,15 +7,15 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/auth"
-	"github.com/easy-gateway/easy-gateway/internal/endpoint"
-	"github.com/easy-gateway/easy-gateway/internal/jsengine"
-	"github.com/easy-gateway/easy-gateway/internal/keypool"
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
-	"github.com/easy-gateway/easy-gateway/internal/provider"
-	"github.com/easy-gateway/easy-gateway/internal/retry"
-	"github.com/easy-gateway/easy-gateway/internal/ssrf"
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/auth"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/endpoint"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/jsengine"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/keypool"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/retry"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/ssrf"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 // callSpec is one prepared upstream call.

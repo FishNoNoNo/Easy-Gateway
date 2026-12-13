@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/easy-gateway/easy-gateway/internal/secure"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/secure"
 	"github.com/gin-gonic/gin"
 )
 

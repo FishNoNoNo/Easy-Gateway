@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
 )
 
 // Format is a client-facing wire format.

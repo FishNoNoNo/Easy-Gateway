@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/store"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/store"
 )
 
 // cnyQuoteChatAdapter prices with beforeSettle in CNY.

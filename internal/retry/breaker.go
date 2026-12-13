@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
 )
 
 // Trips reports whether a failure is evidence about the endpoint's health, as

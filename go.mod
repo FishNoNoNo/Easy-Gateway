@@ -1,4 +1,4 @@
-module github.com/easy-gateway/easy-gateway
+module github.com/FishNoNoNo/Easy-Gateway
 
 go 1.26.0
 

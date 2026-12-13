@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/easy-gateway/easy-gateway/internal/protocol"
-	"github.com/easy-gateway/easy-gateway/internal/provider"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/protocol"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
 )
 
 // ToAnthropicRequest converts an OpenAI-shaped canonical chat request into an
