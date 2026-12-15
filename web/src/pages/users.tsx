@@ -14,6 +14,7 @@ import { Label } from '@/components/ui/label'
 import { AppDialog as Dialog } from '@/components/app-dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useAuth } from '@/hooks/auth'
+import { useDebouncedCallback } from '@/hooks/use-debounce'
 import { api } from '@/lib/endpoints'
 import { ApiError } from '@/lib/api'
 import { formatNumber, formatRelative, formatTime, formatUsd, usdToMicros } from '@/lib/format'
@@ -27,14 +28,22 @@ export function UsersPage() {
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(20)
   // `q` is what is typed; `applied` is the term actually sent to the server.
-  // The list only re-queries on Enter (or the search button), never while the
-  // operator is still typing an address.
+  // Typing applies itself after a short pause; Enter and the search button
+  // apply immediately.
   const [q, setQ] = React.useState('')
   const [applied, setApplied] = React.useState('')
   const [role, setRole] = React.useState('')
   const [creating, setCreating] = React.useState(false)
 
+  // Typing is debounced so a half-typed address does not hit the server; Enter,
+  // the search button and Escape apply at once.
+  const debouncedApply = useDebouncedCallback((term: string) => {
+    setApplied(term.trim())
+    setPage(1)
+  }, 400)
+
   const applySearch = (term: string) => {
+    debouncedApply.cancel()
     setApplied(term.trim())
     setPage(1)
   }
@@ -167,7 +176,10 @@ export function UsersPage() {
             name="q"
             autoComplete="off"
             value={q}
-            onChange={(e) => setQ(e.target.value)}
+            onChange={(e) => {
+              setQ(e.target.value)
+              debouncedApply(e.target.value)
+            }}
             onKeyDown={(e) => {
               // Ignore Enter that confirms an IME candidate (e.g. pinyin input).
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) applySearch(q)
@@ -218,6 +230,7 @@ export function UsersPage() {
             // search/role filter and go back to the first page, where the
             // newest account sits.
             setQ('')
+            debouncedApply.cancel()
             setApplied('')
             setRole('')
             setPage(1)

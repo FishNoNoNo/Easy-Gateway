@@ -6,6 +6,7 @@ import {
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import { useTheme } from '@/hooks/theme'
+import { throttle } from '@/lib/timing'
 
 // Register only the chart types the dashboard uses; importing all of echarts
 // would double the bundle.
@@ -29,9 +30,11 @@ export function EChart({
   React.useEffect(() => {
     if (!ref.current) return
     chart.current = echarts.init(ref.current, resolved === 'dark' ? 'dark' : undefined)
-    const onResize = () => chart.current?.resize()
+    // Window resizes fire in bursts; one redraw per frame's worth is plenty.
+    const onResize = throttle(() => chart.current?.resize(), 100)
     window.addEventListener('resize', onResize)
     return () => {
+      onResize.cancel()
       window.removeEventListener('resize', onResize)
       chart.current?.dispose()
       chart.current = null

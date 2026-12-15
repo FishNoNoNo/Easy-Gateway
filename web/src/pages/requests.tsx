@@ -13,6 +13,7 @@ import { AppDialog as Dialog } from '@/components/app-dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useAuth } from '@/hooks/auth'
+import { useDebouncedCallback } from '@/hooks/use-debounce'
 import { api } from '@/lib/endpoints'
 import { formatDuration, formatNumber, formatTime, formatUsd } from '@/lib/format'
 import type { RequestRow, User } from '@/types/api'
@@ -52,12 +53,49 @@ export function RequestsPage() {
   }
 
   const setFilter = (k: string, v: string) => {
-    const next = new URLSearchParams(sp)
-    if (v) next.set(k, v)
-    else next.delete(k)
-    setSP(next, { replace: true })
+    // Functional form: two debounced boxes can fire before the next render, and
+    // each must build on the other's write rather than the pre-typing URL.
+    setSP((prev) => {
+      const next = new URLSearchParams(prev)
+      if (v) next.set(k, v)
+      else next.delete(k)
+      return next
+    }, { replace: true })
     setPage(1)
   }
+
+  // The free-text filters are typed locally and pushed to the URL after a
+  // pause. Writing the URL on every keystroke would otherwise navigate and
+  // refetch the list per character.
+  const urlQ = sp.get('q') ?? ''
+  const urlModel = sp.get('model') ?? ''
+  const [q, setQ] = React.useState(urlQ)
+  const [model, setModel] = React.useState(urlModel)
+  // Values this page last pushed; anything else in the URL came from a link or
+  // the back button and must replace the drafts, not be overwritten by them.
+  const pushed = React.useRef({ q: urlQ, model: urlModel })
+
+  const pushQ = useDebouncedCallback((v: string) => {
+    pushed.current.q = v
+    setFilter('q', v)
+  }, 300)
+  const pushModel = useDebouncedCallback((v: string) => {
+    pushed.current.model = v
+    setFilter('model', v)
+  }, 300)
+
+  React.useEffect(() => {
+    if (urlQ !== pushed.current.q) {
+      pushed.current.q = urlQ
+      pushQ.cancel()
+      setQ(urlQ)
+    }
+    if (urlModel !== pushed.current.model) {
+      pushed.current.model = urlModel
+      pushModel.cancel()
+      setModel(urlModel)
+    }
+  }, [urlQ, urlModel, pushQ, pushModel])
 
   // Switching the owner drops the key filter: those rows could not exist, and
   // silently showing an empty table is worse than starting clean.
@@ -146,8 +184,10 @@ export function RequestsPage() {
     },
   ]
 
+  // Export follows the boxes, not the debounced URL, so a click right after
+  // typing still exports the visible filters.
   const exportURL = api.exportRequestsURL({
-    q: filter.q || undefined, model: filter.model || undefined,
+    q: q.trim() || undefined, model: model.trim() || undefined,
     status: filter.status || undefined, user_id: filter.user_id || undefined,
     gateway_key_id: filter.gateway_key_id || undefined,
     provider_id: filter.provider_id || undefined,
@@ -181,15 +221,21 @@ export function RequestsPage() {
         <div className="relative w-56">
           <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
           <Input
-            value={filter.q}
-            onChange={(e) => setFilter('q', e.target.value)}
+            value={q}
+            onChange={(e) => {
+              setQ(e.target.value)
+              pushQ(e.target.value)
+            }}
             placeholder={t('searchPlaceholder')}
             className="pl-8"
           />
         </div>
         <Input
-          value={filter.model}
-          onChange={(e) => setFilter('model', e.target.value)}
+          value={model}
+          onChange={(e) => {
+            setModel(e.target.value)
+            pushModel(e.target.value)
+          }}
           placeholder={t('exactModel')}
           className="w-44"
         />

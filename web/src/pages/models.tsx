@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/sheet'
 import { api } from '@/lib/endpoints'
 import { ApiError } from '@/lib/api'
+import { useDebouncedCallback } from '@/hooks/use-debounce'
 import type { Breaker, ModelView } from '@/types/api'
 
 // Model overview: one row per declared model. A name shared by several
@@ -29,6 +30,10 @@ export function ModelsPage() {
   const qc = useQueryClient()
   const { t } = useTranslation(['models', 'common'])
   const [q, setQ] = React.useState('')
+  // The filter runs against the whole model list on every keystroke, so the
+  // effective needle trails the input by a short debounce.
+  const [needle, setNeedle] = React.useState('')
+  const applyQ = useDebouncedCallback(setNeedle, 200)
   const [openKey, setOpenKey] = React.useState<string | null>(null)
 
   const models = useQuery({ queryKey: ['models'], queryFn: () => api.models() })
@@ -36,16 +41,16 @@ export function ModelsPage() {
 
   const rows = React.useMemo(() => {
     const all = models.data ?? []
-    const needle = q.trim().toLowerCase()
-    return needle
+    const trimmed = needle.trim().toLowerCase()
+    return trimmed
       ? all.filter(
           (m) =>
-            m.name.toLowerCase().includes(needle) ||
-            m.id.toLowerCase().includes(needle) ||
-            m.provider_id.toLowerCase().includes(needle),
+            m.name.toLowerCase().includes(trimmed) ||
+            m.id.toLowerCase().includes(trimmed) ||
+            m.provider_id.toLowerCase().includes(trimmed),
         )
       : all
-  }, [models.data, q])
+  }, [models.data, needle])
 
   // Providers offering each visible name.
   const targetsByName = React.useMemo(() => {
@@ -156,7 +161,10 @@ export function ModelsPage() {
           <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
           <Input
             value={q}
-            onChange={(e) => setQ(e.target.value)}
+            onChange={(e) => {
+              setQ(e.target.value)
+              applyQ(e.target.value)
+            }}
             placeholder={t('searchPlaceholder')}
             className="pl-8"
           />
