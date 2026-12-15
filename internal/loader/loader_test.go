@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/FishNoNoNo/Easy-Gateway/internal/jsengine"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/provider"
 )
 
@@ -151,5 +152,82 @@ func TestSelftestFailureIsWarnOnly(t *testing.T) {
 	// A failing selftest is logged but does not block loading.
 	if _, ok := reg.Get("s"); !ok {
 		t.Fatal("adapter should load despite selftest failure")
+	}
+}
+
+// A changed adapter file must retire the old provider's JS pool: otherwise
+// every reload leaks the old pool's runtimes.
+func TestReloadClosesOldPool(t *testing.T) {
+	dir := t.TempDir()
+	writeAdapter(t, dir, "a.js", sprintf(adapterTemplate, "a", "A", "a"))
+	reg := provider.NewRegistry()
+	l := New(Config{Dir: dir, Registry: reg, Log: testLog(), PoolSize: 1})
+	if err := l.LoadAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := reg.Get("a")
+	oldPool, ok := first.Pool.(*jsengine.Pool)
+	if !ok {
+		t.Fatal("provider has no JS pool")
+	}
+	if oldPool.Closed() {
+		t.Fatal("fresh pool must be open")
+	}
+
+	writeAdapter(t, dir, "a.js", sprintf(adapterTemplate, "a", "A", "a2"))
+	if err := l.LoadAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := reg.Get("a")
+	if second == first {
+		t.Fatal("changed file must produce a new provider")
+	}
+	if !oldPool.Closed() {
+		t.Fatal("old pool must be closed after reload")
+	}
+	newPool, _ := second.Pool.(*jsengine.Pool)
+	if newPool == nil || newPool.Closed() {
+		t.Fatal("new pool must be open")
+	}
+}
+
+// Removing an adapter file must close its pool as well.
+func TestRemovedProviderClosesPool(t *testing.T) {
+	dir := t.TempDir()
+	writeAdapter(t, dir, "a.js", sprintf(adapterTemplate, "a", "A", "a"))
+	reg := provider.NewRegistry()
+	l := New(Config{Dir: dir, Registry: reg, Log: testLog(), PoolSize: 1})
+	if err := l.LoadAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lp, _ := reg.Get("a")
+	pool := lp.Pool.(*jsengine.Pool)
+	if err := os.Remove(filepath.Join(dir, "a.js")); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.LoadAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !pool.Closed() {
+		t.Fatal("pool of removed provider must be closed")
+	}
+}
+
+// An unchanged file reuses the same provider and must keep its pool open.
+func TestUnchangedReloadKeepsPoolOpen(t *testing.T) {
+	dir := t.TempDir()
+	writeAdapter(t, dir, "a.js", sprintf(adapterTemplate, "a", "A", "a"))
+	reg := provider.NewRegistry()
+	l := New(Config{Dir: dir, Registry: reg, Log: testLog(), PoolSize: 1})
+	if err := l.LoadAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lp, _ := reg.Get("a")
+	pool := lp.Pool.(*jsengine.Pool)
+	if err := l.LoadAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if pool.Closed() {
+		t.Fatal("unchanged provider's pool must stay open")
 	}
 }

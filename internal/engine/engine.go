@@ -1146,7 +1146,12 @@ func isBodyFramingHeader(name string) bool {
 }
 
 // classifyStatus builds a classified error and lets onError refine it.
+// It owns the session it is handed: every exit releases it, whether or not
+// the adapter implements onError.
 func (e *Engine) classifyStatus(ctx context.Context, sess *jsengine.Session, spec *provider.Spec, resp *http.Response, body []byte) *protocol.GatewayError {
+	if sess != nil {
+		defer sess.Release()
+	}
 	var parsed any
 	_ = json.Unmarshal(body, &parsed)
 	var mapping *retry.HookMapping
@@ -1162,10 +1167,8 @@ func (e *Engine) classifyStatus(ctx context.Context, sess *jsengine.Session, spe
 		}
 		rb, _ := jsengine.ReadCtx(sess)
 		if rb != nil && rb.Error != nil && rb.Error.Code != "" && rb.Error.Code != "upstream_error" {
-			sess.Release()
 			return jsengine.HookErrorToProtocol(rb.Error).WithRawBody(body)
 		}
-		sess.Release()
 	}
 	d := retry.Classify(resp.StatusCode, resp.Header, parsed, body, nil, mapping)
 	if d.Err.Class == protocol.ClassRate || d.Err.Class == protocol.ClassOverload ||

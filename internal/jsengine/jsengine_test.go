@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -329,9 +330,9 @@ defineProvider({
 	defer s.Release()
 	doc := &CtxDoc{
 		TraceID: "j1", Kind: "video",
-		Async:  &AsyncDoc{JobID: "up-1", Status: protocol.JobQueued},
-		Body:   map[string]any{"prompt": "waves"},
-		State:  map[string]any{"kept": true},
+		Async: &AsyncDoc{JobID: "up-1", Status: protocol.JobQueued},
+		Body:  map[string]any{"prompt": "waves"},
+		State: map[string]any{"kept": true},
 		Webhook: &WebhookDoc{
 			Body:    map[string]any{"status": "done", "urls": []any{"https://cdn/a.mp4"}, "duration": 4.0},
 			Text:    `{"status":"done"}`,
@@ -370,5 +371,127 @@ defineProvider({
 	}
 	if rb.State["kept"] != true {
 		t.Fatal("ctx.state snapshot not visible to onWebhook")
+	}
+}
+
+func poolTestSource(id string) string {
+	return `
+defineProvider({
+  apiVersion: 1, id: '` + id + `', name: '` + id + `', baseUrl: 'https://e.com',
+  models: [{id:'m', kind:'chat', endpoints:[{format:'openai', path:'/v1/x'}], pricing:{perRequest:0}}],
+  hooks: ['beforeRequestUpstream'],
+  beforeRequestUpstream(ctx) { return {} },
+})
+`
+}
+
+func poolTestConfig(size int) Config {
+	cfg := DefaultConfig(size)
+	cfg.Log = logger()
+	return cfg
+}
+
+// A pool closed while a session is checked out must not disturb that session:
+// a hot reload retires the old pool without cutting a live request. The slot
+// is closed on release, and the pool refuses new acquires.
+func TestPoolCloseWithActiveSession(t *testing.T) {
+	src := poolTestSource("t")
+	cs, _, err := Compile("t", "t.js", src, 256<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewPool("t", "t.js", poolTestConfig(2), src, cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := p.Acquire(context.Background(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InitSession(s, &CtxDoc{Request: RequestDoc{Headers: map[string]string{}}}); err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+	if !p.Closed() {
+		t.Fatal("pool must report closed")
+	}
+	// The checked-out session still works after Close.
+	if _, err := s.Call("beforeRequestUpstream"); err != nil {
+		t.Fatalf("active session broken by Close: %v", err)
+	}
+	s.Release()
+	if s.rt != nil {
+		t.Fatal("released session must be closed when the pool is closed")
+	}
+	if _, err := p.Acquire(context.Background(), 50*time.Millisecond); err != ErrClosed {
+		t.Fatalf("Acquire after Close: %v, want ErrClosed", err)
+	}
+	// Close is idempotent.
+	p.Close()
+}
+
+// Handing back the last session into a closed pool closes it and drains the
+// idle slots; nothing may panic.
+func TestPoolReleaseAfterCloseDrainsIdleSlots(t *testing.T) {
+	src := poolTestSource("t")
+	cs, _, err := Compile("t", "t.js", src, 256<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewPool("t", "t.js", poolTestConfig(2), src, cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1, _ := p.Acquire(context.Background(), time.Second)
+	s2, _ := p.Acquire(context.Background(), time.Second)
+	p.Close()
+	// Both sessions were checked out when Close ran; releasing them in turn
+	// must close each and leave no runtime behind.
+	s1.Release()
+	s2.Release()
+	if s1.rt != nil || s2.rt != nil {
+		t.Fatal("sessions must be closed on release after Close")
+	}
+	if len(p.slots) != 0 {
+		t.Fatalf("idle slots left behind: %d", len(p.slots))
+	}
+}
+
+func TestPoolConcurrentAcquireReleaseClose(t *testing.T) {
+	src := poolTestSource("t")
+	cs, _, err := Compile("t", "t.js", src, 256<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for round := 0; round < 20; round++ {
+		p, err := NewPool("t", "t.js", poolTestConfig(4), src, cs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		done := make(chan struct{})
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-done:
+						return
+					default:
+					}
+					s, err := p.Acquire(context.Background(), 5*time.Millisecond)
+					if err != nil {
+						continue
+					}
+					_ = InitSession(s, &CtxDoc{Request: RequestDoc{Headers: map[string]string{}}})
+					_, _ = s.Call("beforeRequestUpstream")
+					s.Release()
+				}
+			}()
+		}
+		p.Close()
+		close(done)
+		wg.Wait()
 	}
 }

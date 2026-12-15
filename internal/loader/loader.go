@@ -42,7 +42,8 @@ type Config struct {
 type Loader struct {
 	cfg Config
 
-	mu      sync.Mutex
+	mu       sync.Mutex
+	reloadMu sync.Mutex // serializes LoadAll
 	lastHash map[string]string
 	versions map[string]int64
 }
@@ -61,6 +62,9 @@ func New(cfg Config) *Loader {
 // LoadAll scans the directory and loads every .js file. A failure is recorded
 // per provider and does not stop the others.
 func (l *Loader) LoadAll(ctx context.Context) error {
+	l.reloadMu.Lock()
+	defer l.reloadMu.Unlock()
+
 	entries, err := os.ReadDir(l.cfg.Dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -69,9 +73,10 @@ func (l *Loader) LoadAll(ctx context.Context) error {
 		}
 		return err
 	}
-	loaded := map[string]*provider.LoadedProvider{}
 	// Start from the current snapshot so a removed file disables its provider.
-	for id, lp := range l.cfg.Registry.Snapshot().Providers {
+	prev := l.cfg.Registry.Snapshot()
+	loaded := map[string]*provider.LoadedProvider{}
+	for id, lp := range prev.Providers {
 		loaded[id] = lp
 	}
 	for _, e := range entries {
@@ -108,6 +113,10 @@ func (l *Loader) LoadAll(ctx context.Context) error {
 		}
 	}
 	l.cfg.Registry.Replace(&provider.Snapshot{Version: time.Now().UnixNano(), Providers: loaded})
+	// Retire the pools of adapters that were replaced or removed. Closing a
+	// pool does not interrupt requests still holding a session; their slots
+	// are closed as they are released.
+	l.closeRetired(prev, loaded)
 	// Record which plugin files vanished, so the admin UI can show a stale row
 	// instead of silently dropping a provider's backing template.
 	keep := make([]string, 0, len(loaded))
@@ -127,6 +136,28 @@ func (l *Loader) LoadAll(ctx context.Context) error {
 		l.cfg.OnReload()
 	}
 	return nil
+}
+
+// closeRetired closes the JS pools of providers that a reload replaced or
+// dropped from the registry. A pool whose LoadedProvider pointer is still in
+// the new snapshot is left alone; closing is safe while sessions are checked
+// out because Pool.Close defers closing active slots until release.
+func (l *Loader) closeRetired(prev *provider.Snapshot, next map[string]*provider.LoadedProvider) {
+	if prev == nil {
+		return
+	}
+	for id, old := range prev.Providers {
+		if old == nil {
+			continue
+		}
+		if cur, ok := next[id]; ok && cur == old {
+			continue
+		}
+		if p, ok := old.Pool.(*jsengine.Pool); ok && p != nil {
+			p.Close()
+			l.cfg.Log.Info("adapter retired", "provider", id)
+		}
+	}
 }
 
 func (l *Loader) loadOne(ctx context.Context, path, id string) (*provider.LoadedProvider, error) {

@@ -832,3 +832,40 @@ func TestCompletionToChunkEmptyChoices(t *testing.T) {
 		t.Fatalf("choices %v", doc["choices"])
 	}
 }
+
+// TestUpstreamErrorReleasesJSSession: an adapter with hooks but no onError
+// used to leak its pool slot on every non-2xx answer. With a pool of 2, a
+// handful of failures exhausted every slot and every later request failed with
+// "jsengine: no runtime slot available" until the process was restarted.
+func TestUpstreamErrorReleasesJSSession(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		_, _ = w.Write([]byte(`{"error":{"message":"bad params"}}`))
+	}))
+	defer up.Close()
+
+	src := `defineProvider({
+  apiVersion: 1, id: 'h', name: 'H', baseUrl: '` + up.URL + `',
+  auth: { type: 'bearer' },
+  models: [{ id: 'chat-h', kind: 'chat',
+    endpoints: [{ format: 'openai', path: '/v1/chat/completions' }],
+    pricing: { perRequest: 1 } }],
+  hooks: ['beforeRequestUpstream'],
+  beforeRequestUpstream(ctx) { return {} }
+})`
+	lp := buildProvider(t, "h", src, true)
+	eng := setup(t, map[string]*provider.LoadedProvider{"h": lp})
+
+	for i := 0; i < 6; i++ {
+		req := &protocol.CanonicalRequest{Model: "chat-h", Kind: protocol.KindChat}
+		req.SetRawBody([]byte(`{"model":"chat-h"}`))
+		_, err := eng.Do(context.Background(), Request{Req: req})
+		if err == nil {
+			t.Fatalf("attempt %d: expected upstream error", i)
+		}
+		ge := protocol.AsGateway(err, "x")
+		if strings.Contains(ge.Message, "no runtime slot") {
+			t.Fatalf("attempt %d leaked the JS session: %v", i, ge)
+		}
+	}
+}
