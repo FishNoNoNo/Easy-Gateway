@@ -185,7 +185,7 @@ func TestAnthropicResponseConversion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if usage.Input != 17 || usage.Output != 7 || usage.Cached != 5 {
+	if usage.Input != 17 || usage.Output != 7 || usage.Cached != 5 || usage.CacheWrite != 2 {
 		t.Fatalf("usage %+v", usage)
 	}
 	m := out.(map[string]any)
@@ -206,7 +206,7 @@ func TestAnthropicResponseConversion(t *testing.T) {
 func TestAnthropicSSEStream(t *testing.T) {
 	s := NewAnthropicSSE("claude")
 	events := []struct{ name, data string }{
-		{"message_start", `{"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":10,"output_tokens":1}}}`},
+		{"message_start", `{"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":10,"output_tokens":1,"cache_read_input_tokens":5,"cache_creation_input_tokens":2}}}`},
 		{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`},
 		{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}`},
 		{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" there"}}`},
@@ -254,8 +254,8 @@ func TestAnthropicSSEStream(t *testing.T) {
 	if !sawDone {
 		t.Fatal("DONE not emitted")
 	}
-	if s.Usage().Output != 9 {
-		t.Fatalf("usage %+v", s.Usage())
+	if u := s.Usage(); u.Output != 9 || u.Input != 17 || u.Cached != 5 || u.CacheWrite != 2 {
+		t.Fatalf("usage %+v", u)
 	}
 }
 
@@ -438,5 +438,24 @@ func TestToAnthropicRequestReasoningEffort(t *testing.T) {
 	}
 	if mt := out["max_tokens"].(int); mt <= th["budget_tokens"].(int) {
 		t.Fatalf("max_tokens %d cannot hold budget %v", mt, th["budget_tokens"])
+	}
+}
+
+// TestOpenAIUsageReadsAllDetails: the generic non-streaming parser must keep
+// cache write and reasoning tokens, not only the cached-read subset.
+func TestOpenAIUsageReadsAllDetails(t *testing.T) {
+	raw := []byte(`{
+	  "id":"c1","object":"chat.completion",
+	  "choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],
+	  "usage":{"prompt_tokens":100,"completion_tokens":60,
+	    "prompt_tokens_details":{"cached_tokens":20,"cache_write_tokens":10},
+	    "completion_tokens_details":{"reasoning_tokens":15}}
+	}`)
+	_, u, err := ParseResponse("openai", anthropicModel(), 200, nil, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Input != 100 || u.Output != 60 || u.Cached != 20 || u.CacheWrite != 10 || u.Reasoning != 15 {
+		t.Fatalf("usage %+v", u)
 	}
 }

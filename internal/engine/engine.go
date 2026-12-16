@@ -1328,6 +1328,7 @@ func (e *Engine) finalize(ctx context.Context, req Request, rec *store.Request, 
 	rec.OutputTokens = costs.usage.Output
 	rec.CachedTokens = costs.usage.Cached
 	rec.CacheWriteTokens = costs.usage.CacheWrite
+	rec.ReasoningTokens = costs.usage.Reasoning
 	rec.Images = costs.usage.Images
 	rec.Duration = costs.usage.Duration
 	rec.Chars = costs.usage.Chars
@@ -1578,7 +1579,7 @@ func mergeUsage(dst *protocol.Usage, m map[string]any) {
 	if v := firstNonZero(get("cached"), nested("prompt_tokens_details", "cached_tokens")); v != 0 {
 		dst.Cached = v
 	}
-	if v := get("cacheWrite"); v != 0 {
+	if v := firstNonZero(get("cacheWrite"), nested("prompt_tokens_details", "cache_write_tokens")); v != 0 {
 		dst.CacheWrite = v
 	}
 	if v := firstNonZero(get("reasoning"), nested("completion_tokens_details", "reasoning_tokens")); v != 0 {

@@ -239,3 +239,23 @@ func TestNoClientBodyFallsBackToConversion(t *testing.T) {
 
 // TestValidationAcceptsResponsesFormat lives in the provider package, where
 // spec parsing is defined.
+
+// TestResponsesUsageReadsReasoning: output_tokens_details.reasoning_tokens is
+// a subset of output_tokens and must be captured for reporting and pricing.
+func TestResponsesUsageReadsReasoning(t *testing.T) {
+	raw := []byte(`{
+	  "id":"resp_1","object":"response","status":"completed",
+	  "output":[{"type":"message","role":"assistant",
+	    "content":[{"type":"output_text","text":"hi"}]}],
+	  "usage":{"input_tokens":10,"output_tokens":8,
+	    "input_tokens_details":{"cached_tokens":3},
+	    "output_tokens_details":{"reasoning_tokens":5}}
+	}`)
+	_, u, err := ParseResponse("responses", responsesModel(), 200, nil, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Input != 10 || u.Output != 8 || u.Cached != 3 || u.Reasoning != 5 {
+		t.Fatalf("usage %+v", u)
+	}
+}

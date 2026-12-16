@@ -290,6 +290,9 @@ func usageToProtocol(v any) protocol.Usage {
 	if d, ok := u["input_tokens_details"].(map[string]any); ok {
 		out.Cached = usageInt(d, "cached_tokens")
 	}
+	if d, ok := u["output_tokens_details"].(map[string]any); ok {
+		out.Reasoning = usageInt(d, "reasoning_tokens")
+	}
 	// Responses reports cached tokens as a subset of input_tokens already.
 	if out.Cached > out.Input {
 		out.Cached = out.Input

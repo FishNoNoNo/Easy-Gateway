@@ -148,7 +148,7 @@ func TestAnthropicResponseEnvelope(t *testing.T) {
 	  "choices":[{"index":0,"message":{"role":"assistant","content":"hello"},
 	    "finish_reason":"stop"}],
 	  "usage":{"prompt_tokens":10,"completion_tokens":3,
-	    "prompt_tokens_details":{"cached_tokens":4}}
+	    "prompt_tokens_details":{"cached_tokens":4,"cache_write_tokens":2}}
 	}`)
 	out, err := ConvertResponse(raw, Anthropic, "claude-x")
 	if err != nil {
@@ -166,12 +166,15 @@ func TestAnthropicResponseEnvelope(t *testing.T) {
 		t.Fatalf("content %v", content)
 	}
 	usage := body["usage"].(map[string]any)
-	// Cached tokens are reported separately, so input excludes them.
-	if usage["input_tokens"].(float64) != 6 || usage["output_tokens"].(float64) != 3 {
+	// Cache tokens are reported separately, so input excludes both subsets.
+	if usage["input_tokens"].(float64) != 4 || usage["output_tokens"].(float64) != 3 {
 		t.Fatalf("usage %v", usage)
 	}
 	if usage["cache_read_input_tokens"].(float64) != 4 {
 		t.Fatalf("cache usage %v", usage)
+	}
+	if usage["cache_creation_input_tokens"].(float64) != 2 {
+		t.Fatalf("cache write usage %v", usage)
 	}
 }
 

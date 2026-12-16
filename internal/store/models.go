@@ -255,6 +255,7 @@ type Request struct {
 	OutputTokens     int64           `gorm:"not null;default:0" json:"output_tokens"`
 	CachedTokens     int64           `gorm:"not null;default:0" json:"cached_tokens"`
 	CacheWriteTokens int64           `gorm:"not null;default:0" json:"cache_write_tokens"`
+	ReasoningTokens  int64           `gorm:"not null;default:0" json:"reasoning_tokens"`
 	Images           int64           `gorm:"not null;default:0" json:"images"`
 	Duration         float64         `gorm:"not null;default:0" json:"duration"`
 	Chars            int64           `gorm:"not null;default:0" json:"chars"`

@@ -128,6 +128,8 @@ type RequestAggregate struct {
 	// tokens: the cache hit rate is CachedToken / InputToken.
 	CachedToken     int64 `json:"cached_tokens"`
 	CacheWriteToken int64 `json:"cache_write_tokens"`
+	// ReasoningToken is a subset of OutputToken.
+	ReasoningToken  int64 `json:"reasoning_tokens"`
 	StreamRequests  int64 `json:"stream_requests"`
 	RetriedRequests int64 `json:"retried_requests"`
 	RetryAttempts   int64 `json:"retry_attempts"`
@@ -153,6 +155,7 @@ func (s *Store) Overview(ctx context.Context, since time.Time, userID string) (R
 			COALESCE(sum(output_tokens), 0) AS output_token,
 			COALESCE(sum(cached_tokens), 0) AS cached_token,
 			COALESCE(sum(cache_write_tokens), 0) AS cache_write_token,
+			COALESCE(sum(reasoning_tokens), 0) AS reasoning_token,
 			COALESCE(sum(CASE WHEN stream THEN 1 ELSE 0 END), 0) AS stream_requests,
 			COALESCE(sum(CASE WHEN retry_count > 0 THEN 1 ELSE 0 END), 0) AS retried_requests,
 			COALESCE(sum(retry_count), 0) AS retry_attempts,
@@ -214,12 +217,13 @@ func (s *Store) LatencyHistogram(ctx context.Context, since time.Time, userID st
 
 // KindUsage is one row of the per-modality breakdown.
 type KindUsage struct {
-	Kind         string `json:"kind"`
-	Count        int64  `json:"count"`
-	Errors       int64  `json:"errors"`
-	CostMicros   int64  `json:"cost_micros"`
-	InputTokens  int64  `json:"input_tokens"`
-	OutputTokens int64  `json:"output_tokens"`
+	Kind            string `json:"kind"`
+	Count           int64  `json:"count"`
+	Errors          int64  `json:"errors"`
+	CostMicros      int64  `json:"cost_micros"`
+	InputTokens     int64  `json:"input_tokens"`
+	OutputTokens    int64  `json:"output_tokens"`
+	ReasoningTokens int64  `json:"reasoning_tokens"`
 }
 
 // KindBreakdown aggregates requests by modality.
@@ -230,7 +234,8 @@ func (s *Store) KindBreakdown(ctx context.Context, since time.Time, userID strin
 			COALESCE(sum(CASE WHEN status = 'error' THEN 1 ELSE 0 END),0) AS errors,
 			COALESCE(sum(cost_micros),0) AS cost_micros,
 			COALESCE(sum(input_tokens),0) AS input_tokens,
-			COALESCE(sum(output_tokens),0) AS output_tokens`).
+			COALESCE(sum(output_tokens),0) AS output_tokens,
+			COALESCE(sum(reasoning_tokens),0) AS reasoning_tokens`).
 		Where("created_at >= ?", since), userID).
 		Group("kind").Order("count DESC").Scan(&out).Error
 	return out, err
@@ -282,13 +287,16 @@ func (s *Store) TopUserUsage(ctx context.Context, since time.Time, limit int) ([
 
 // Bucket is one point in a time series.
 type Bucket struct {
-	T            time.Time `json:"t"`
-	Count        int64     `json:"count"`
-	Cost         int64     `json:"cost_micros"`
-	Error        int64     `json:"error"`
-	InputTokens  int64     `json:"input_tokens"`
-	OutputTokens int64     `json:"output_tokens"`
-	AvgLatency   float64   `json:"avg_latency_ms"`
+	T                time.Time `json:"t"`
+	Count            int64     `json:"count"`
+	Cost             int64     `json:"cost_micros"`
+	Error            int64     `json:"error"`
+	InputTokens      int64     `json:"input_tokens"`
+	OutputTokens     int64     `json:"output_tokens"`
+	CachedTokens     int64     `json:"cached_tokens"`
+	CacheWriteTokens int64     `json:"cache_write_tokens"`
+	ReasoningTokens  int64     `json:"reasoning_tokens"`
+	AvgLatency       float64   `json:"avg_latency_ms"`
 }
 
 // withUser adds the owner predicate when userID is non-empty.
@@ -325,28 +333,36 @@ func (s *Store) Series(ctx context.Context, since time.Time, byHour bool, userID
 	}
 
 	var rows []struct {
-		T      string  `gorm:"column:t"`
-		Count  int64   `gorm:"column:n"`
-		Cost   int64   `gorm:"column:c"`
-		Error  int64   `gorm:"column:e"`
-		Input  int64   `gorm:"column:i"`
-		Output int64   `gorm:"column:o"`
-		Lat    float64 `gorm:"column:l"`
+		T          string  `gorm:"column:t"`
+		Count      int64   `gorm:"column:n"`
+		Cost       int64   `gorm:"column:c"`
+		Error      int64   `gorm:"column:e"`
+		Input      int64   `gorm:"column:i"`
+		Output     int64   `gorm:"column:o"`
+		Cached     int64   `gorm:"column:cr"`
+		CacheWrite int64   `gorm:"column:cw"`
+		Reasoning  int64   `gorm:"column:rs"`
+		Lat        float64 `gorm:"column:l"`
 	}
 	sel := fmt.Sprintf(`%s AS t, count(*) AS n, COALESCE(sum(cost_micros),0) AS c,
 		COALESCE(sum(CASE WHEN status = 'error' THEN 1 ELSE 0 END),0) AS e,
 		COALESCE(sum(input_tokens),0) AS i, COALESCE(sum(output_tokens),0) AS o,
+		COALESCE(sum(cached_tokens),0) AS cr, COALESCE(sum(cache_write_tokens),0) AS cw,
+		COALESCE(sum(reasoning_tokens),0) AS rs,
 		COALESCE(avg(latency_ms),0) AS l`, expr)
 	if s.Dialect == Postgres {
 		// date_trunc returns timestamptz, scanned as a time value.
 		var prs []struct {
-			T      time.Time `gorm:"column:t"`
-			Count  int64     `gorm:"column:n"`
-			Cost   int64     `gorm:"column:c"`
-			Error  int64     `gorm:"column:e"`
-			Input  int64     `gorm:"column:i"`
-			Output int64     `gorm:"column:o"`
-			Lat    float64   `gorm:"column:l"`
+			T          time.Time `gorm:"column:t"`
+			Count      int64     `gorm:"column:n"`
+			Cost       int64     `gorm:"column:c"`
+			Error      int64     `gorm:"column:e"`
+			Input      int64     `gorm:"column:i"`
+			Output     int64     `gorm:"column:o"`
+			Cached     int64     `gorm:"column:cr"`
+			CacheWrite int64     `gorm:"column:cw"`
+			Reasoning  int64     `gorm:"column:rs"`
+			Lat        float64   `gorm:"column:l"`
 		}
 		err := withUser(s.DB.WithContext(ctx).Model(&Request{}).Select(sel).
 			Where("created_at >= ?", since), userID).
@@ -359,7 +375,9 @@ func (s *Store) Series(ctx context.Context, since time.Time, byHour bool, userID
 		for _, r := range prs {
 			out = append(out, Bucket{
 				T: r.T.UTC(), Count: r.Count, Cost: r.Cost, Error: r.Error,
-				InputTokens: r.Input, OutputTokens: r.Output, AvgLatency: r.Lat,
+				InputTokens: r.Input, OutputTokens: r.Output,
+				CachedTokens: r.Cached, CacheWriteTokens: r.CacheWrite,
+				ReasoningTokens: r.Reasoning, AvgLatency: r.Lat,
 			})
 		}
 		return out, nil
@@ -380,7 +398,9 @@ func (s *Store) Series(ctx context.Context, since time.Time, byHour bool, userID
 		}
 		out = append(out, Bucket{
 			T: t, Count: r.Count, Cost: r.Cost, Error: r.Error,
-			InputTokens: r.Input, OutputTokens: r.Output, AvgLatency: r.Lat,
+			InputTokens: r.Input, OutputTokens: r.Output,
+			CachedTokens: r.Cached, CacheWriteTokens: r.CacheWrite,
+			ReasoningTokens: r.Reasoning, AvgLatency: r.Lat,
 		})
 	}
 	return out, nil
@@ -409,13 +429,14 @@ func parseBucketTime(v string) (time.Time, error) {
 
 // ModelUsage is per-model aggregation for the distribution chart and table.
 type ModelUsage struct {
-	PublicModel string  `json:"public_model"`
-	Count       int64   `json:"count"`
-	Errors      int64   `json:"errors"`
-	CostMicros  int64   `json:"cost_micros"`
-	AvgLatency  float64 `json:"avg_latency_ms"`
-	InputTokens int64   `json:"input_tokens"`
-	OutputTokens int64  `json:"output_tokens"`
+	PublicModel     string  `json:"public_model"`
+	Count           int64   `json:"count"`
+	Errors          int64   `json:"errors"`
+	CostMicros      int64   `json:"cost_micros"`
+	AvgLatency      float64 `json:"avg_latency_ms"`
+	InputTokens     int64   `json:"input_tokens"`
+	OutputTokens    int64   `json:"output_tokens"`
+	ReasoningTokens int64   `json:"reasoning_tokens"`
 }
 
 // TopModels returns the busiest models in the window.
@@ -430,7 +451,8 @@ func (s *Store) TopModels(ctx context.Context, since time.Time, limit int, userI
 			COALESCE(sum(cost_micros),0) AS cost_micros,
 			COALESCE(avg(latency_ms),0) AS avg_latency,
 			COALESCE(sum(input_tokens),0) AS input_tokens,
-			COALESCE(sum(output_tokens),0) AS output_tokens`).
+			COALESCE(sum(output_tokens),0) AS output_tokens,
+			COALESCE(sum(reasoning_tokens),0) AS reasoning_tokens`).
 		Where("created_at >= ?", since), userID).
 		Group("public_model").
 		Order("count DESC").Limit(limit).
@@ -529,7 +551,7 @@ func (s *Store) UpdateRequest(ctx context.Context, r *Request) error {
 		Select("trace_id", "instance_id", "user_id", "gateway_key_id", "public_model",
 			"kind", "provider_id", "model_id", "provider_key_id", "status", "http_status",
 			"stream", "retry_count", "latency_ms", "ttfb_ms", "input_tokens",
-			"output_tokens", "cached_tokens", "cache_write_tokens", "images", "duration",
+			"output_tokens", "cached_tokens", "cache_write_tokens", "reasoning_tokens", "images", "duration",
 			"chars", "units_json", "usage_estimated", "cost_micros", "currency", "fx_rate",
 			"pricing_fx_rate", "billing_state", "error_scope", "error_code", "error_msg",
 			"error_body", "price_snapshot", "finished_at").

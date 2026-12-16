@@ -301,26 +301,59 @@ func (e *Engine) maybeScanUsage(data []byte, path *provider.UsagePath, costs *co
 		// Anthropic: cache tokens are reported outside input_tokens, and the
 		// canonical Usage counts them as part of Input.
 		u.Output = intField(um, "output_tokens")
-		u.Cached = intField(um, "cache_read_input_tokens")
-		u.CacheWrite = intField(um, "cache_creation_input_tokens")
-		u.Input = intField(um, "input_tokens") + u.Cached + u.CacheWrite
+		if hasKey(um, "cache_read_input_tokens") {
+			u.Cached = intField(um, "cache_read_input_tokens")
+		}
+		if hasKey(um, "cache_creation_input_tokens") {
+			u.CacheWrite = intField(um, "cache_creation_input_tokens")
+		}
+		if hasKey(um, "input_tokens") {
+			// A frame that reports input_tokens but omits a cache counter must
+			// not subtract the cache share already accumulated from it.
+			cached, cacheWrite := costs.usage.Cached, costs.usage.CacheWrite
+			if hasKey(um, "cache_read_input_tokens") {
+				cached = u.Cached
+			}
+			if hasKey(um, "cache_creation_input_tokens") {
+				cacheWrite = u.CacheWrite
+			}
+			u.Input = intField(um, "input_tokens") + cached + cacheWrite
+		}
 	default:
 		// Responses names the same counters input_tokens/output_tokens.
-		u.Input = intField(um, "input_tokens")
-		u.Output = intField(um, "output_tokens")
+		if hasKey(um, "input_tokens") {
+			u.Input = intField(um, "input_tokens")
+		}
+		if hasKey(um, "output_tokens") {
+			u.Output = intField(um, "output_tokens")
+		}
 		if d, ok := um["input_tokens_details"].(map[string]any); ok {
 			u.Cached = intField(d, "cached_tokens")
 		}
+		if d, ok := um["output_tokens_details"].(map[string]any); ok {
+			u.Reasoning = intField(d, "reasoning_tokens")
+		}
 	}
-	if u.Input == 0 && u.Output == 0 {
-		return
+	// Frames repeat cumulative usage, but not every frame carries every
+	// counter: Anthropic's message_delta reports output_tokens alone after
+	// message_start already reported the input and cache counters. Only the
+	// counters a frame actually reports replace the accumulated ones, or a
+	// later partial frame would erase the earlier totals.
+	if u.Input != 0 {
+		costs.usage.Input = u.Input
 	}
-	// Frames repeat cumulative usage, so replace rather than add.
-	costs.usage.Input = u.Input
-	costs.usage.Output = u.Output
-	costs.usage.Cached = u.Cached
-	costs.usage.CacheWrite = u.CacheWrite
-	costs.usage.Reasoning = u.Reasoning
+	if u.Output != 0 {
+		costs.usage.Output = u.Output
+	}
+	if u.Cached != 0 {
+		costs.usage.Cached = u.Cached
+	}
+	if u.CacheWrite != 0 {
+		costs.usage.CacheWrite = u.CacheWrite
+	}
+	if u.Reasoning != 0 {
+		costs.usage.Reasoning = u.Reasoning
+	}
 }
 
 // hasKey reports whether m has a non-nil entry for key.

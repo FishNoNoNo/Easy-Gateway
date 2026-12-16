@@ -35,6 +35,8 @@ export interface OverviewSummary {
   /** Subsets of input_tokens, not extra tokens. */
   cached_tokens: number
   cache_write_tokens: number
+  /** Subset of output_tokens, not extra tokens. */
+  reasoning_tokens: number
   stream_requests: number
   retried_requests: number
   retry_attempts: number
@@ -56,6 +58,10 @@ export interface SeriesBucket {
   error: number
   input_tokens: number
   output_tokens: number
+  /** Subsets of input_tokens / output_tokens, not extra tokens. */
+  cached_tokens: number
+  cache_write_tokens: number
+  reasoning_tokens: number
   avg_latency_ms: number
 }
 
@@ -67,6 +73,7 @@ export interface ModelUsage {
   avg_latency_ms: number
   input_tokens: number
   output_tokens: number
+  reasoning_tokens: number
 }
 
 export interface FailureRow {
@@ -83,6 +90,7 @@ export interface KindUsage {
   cost_micros: number
   input_tokens: number
   output_tokens: number
+  reasoning_tokens: number
 }
 
 export interface ErrorScopeUsage {
@@ -346,6 +354,7 @@ export interface RequestRow {
   output_tokens: number
   cached_tokens: number
   cache_write_tokens: number
+  reasoning_tokens: number
   images: number
   duration: number
   chars: number

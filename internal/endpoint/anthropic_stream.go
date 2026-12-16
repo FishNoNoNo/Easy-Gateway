@@ -54,7 +54,9 @@ func (s *AnthropicSSE) Handle(event string, data []byte) (out [][]byte, done boo
 				s.id = id
 			}
 			if u, ok := msg["usage"].(map[string]any); ok {
-				s.usage.Input = usageInt(u, "input_tokens") + usageInt(u, "cache_read_input_tokens") + usageInt(u, "cache_creation_input_tokens")
+				s.usage.Cached = usageInt(u, "cache_read_input_tokens")
+				s.usage.CacheWrite = usageInt(u, "cache_creation_input_tokens")
+				s.usage.Input = usageInt(u, "input_tokens") + s.usage.Cached + s.usage.CacheWrite
 				s.usage.Output = usageInt(u, "output_tokens")
 			}
 		}
@@ -268,11 +270,7 @@ func ParseResponse(format string, model provider.ModelSpec, status int, header m
 		}
 		u := protocol.Usage{}
 		if um, ok := resp["usage"].(map[string]any); ok {
-			u.Input = usageInt(um, "prompt_tokens")
-			u.Output = usageInt(um, "completion_tokens")
-			if d, ok := um["prompt_tokens_details"].(map[string]any); ok {
-				u.Cached = usageInt(d, "cached_tokens")
-			}
+			u = usageFromChatUsage(um)
 		}
 		return resp, u, nil
 	case "responses":
@@ -288,20 +286,29 @@ func ParseResponse(format string, model provider.ModelSpec, status int, header m
 		u := protocol.Usage{}
 		if m, ok := resp.(map[string]any); ok {
 			if um, ok := m["usage"].(map[string]any); ok {
-				u.Input = usageInt(um, "prompt_tokens")
-				u.Output = usageInt(um, "completion_tokens")
-				if d, ok := um["prompt_tokens_details"].(map[string]any); ok {
-					u.Cached = usageInt(d, "cached_tokens")
-				}
-				if d, ok := um["prompt_tokens_details"].(map[string]any); ok {
-					if n, ok := d["image_tokens"]; ok {
-						_ = n
-					}
-				}
+				u = usageFromChatUsage(um)
 			}
 		}
 		return resp, u, nil
 	}
+}
+
+// usageFromChatUsage reads a canonical chat usage object into protocol.Usage.
+// Cached and CacheWrite are subsets of Input, and Reasoning is a subset of
+// Output; both report distinct counters in the details objects.
+func usageFromChatUsage(um map[string]any) protocol.Usage {
+	u := protocol.Usage{
+		Input:  usageInt(um, "prompt_tokens"),
+		Output: usageInt(um, "completion_tokens"),
+	}
+	if d, ok := um["prompt_tokens_details"].(map[string]any); ok {
+		u.Cached = usageInt(d, "cached_tokens")
+		u.CacheWrite = usageInt(d, "cache_write_tokens")
+	}
+	if d, ok := um["completion_tokens_details"].(map[string]any); ok {
+		u.Reasoning = usageInt(d, "reasoning_tokens")
+	}
+	return u
 }
 
 // Switchable reports whether an error class triggers endpoint failover.

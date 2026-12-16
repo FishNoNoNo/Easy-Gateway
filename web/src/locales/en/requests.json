@@ -40,6 +40,7 @@
     "status": "Status",
     "tokens": "Tokens",
     "cached": "cached {{n}}",
+    "reasoning": "reasoning {{n}}",
     "cost": "Cost",
     "ttfb": "First",
     "latency": "Latency",

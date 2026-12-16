@@ -453,13 +453,17 @@ func anthropicUsage(v any) map[string]any {
 	prompt := intOf(u["prompt_tokens"])
 	completion := intOf(u["completion_tokens"])
 	cached := nestedInt(u, "prompt_tokens_details", "cached_tokens")
-	input := prompt - cached
+	cacheWrite := nestedInt(u, "prompt_tokens_details", "cache_write_tokens")
+	input := prompt - cached - cacheWrite
 	if input < 0 {
 		input = 0
 	}
 	out := map[string]any{"input_tokens": input, "output_tokens": completion}
 	if cached > 0 {
 		out["cache_read_input_tokens"] = cached
+	}
+	if cacheWrite > 0 {
+		out["cache_creation_input_tokens"] = cacheWrite
 	}
 	return out
 }
@@ -483,10 +487,11 @@ func anthropicStopReason(finish string) string {
 type anthStream struct {
 	model    string
 	id       string
-	input    int64
-	output   int64
-	cached   int64
-	hasUsage bool
+	input      int64
+	output     int64
+	cached     int64
+	cacheWrite int64
+	hasUsage   bool
 
 	block    int // index of the block currently open, -1 when none
 	kind     string
@@ -583,9 +588,10 @@ func (s *anthStream) recordUsage(u map[string]any) {
 	prompt := intOf(u["prompt_tokens"])
 	s.output = intOf(u["completion_tokens"])
 	s.cached = nestedInt(u, "prompt_tokens_details", "cached_tokens")
+	s.cacheWrite = nestedInt(u, "prompt_tokens_details", "cache_write_tokens")
 	// Only overwrite the estimate when the upstream actually reported input.
 	if prompt > 0 {
-		s.input = prompt - s.cached
+		s.input = prompt - s.cached - s.cacheWrite
 		if s.input < 0 {
 			s.input = 0
 		}

@@ -502,7 +502,8 @@ func TestDashboardAggregates(t *testing.T) {
 		{
 			TraceID: "a1", InstanceID: "i", UserID: "u-a", PublicModel: "m1", Kind: "chat",
 			Status: "success", ProviderID: "p1", CreatedAt: now, CostMicros: 100,
-			InputTokens: 1000, OutputTokens: 200, CachedTokens: 600,
+			InputTokens: 1000, OutputTokens: 200, CachedTokens: 600, CacheWriteTokens: 100,
+			ReasoningTokens: 50,
 			LatencyMs: 150, TTFBMs: 40, Stream: true, Currency: "USD", BillingState: "settled",
 		},
 		{
@@ -527,7 +528,8 @@ func TestDashboardAggregates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if agg.Requests != 3 || agg.Failed != 1 || agg.CachedToken != 600 {
+	if agg.Requests != 3 || agg.Failed != 1 || agg.CachedToken != 600 ||
+		agg.CacheWriteToken != 100 || agg.ReasoningToken != 50 {
 		t.Fatalf("summary totals wrong: %+v", agg)
 	}
 	if agg.StreamRequests != 1 || agg.RetriedRequests != 1 || agg.RetryAttempts != 2 {
@@ -583,6 +585,25 @@ func TestDashboardAggregates(t *testing.T) {
 	}
 	if len(users) != 2 || users[0].UserID != "u-a" || users[0].Count != 2 {
 		t.Fatalf("tenant ranking wrong: %+v", users)
+	}
+
+	// The bucket breakdown carries the same subsets as the summary, so the
+	// dashboard's per-bucket chart and totals agree.
+	series, err := st.Series(ctx, since, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cached, cacheWrite, reasoning, in, out int64
+	for _, b := range series {
+		in += b.InputTokens
+		out += b.OutputTokens
+		cached += b.CachedTokens
+		cacheWrite += b.CacheWriteTokens
+		reasoning += b.ReasoningTokens
+	}
+	if in != 1000 || out != 200 || cached != 600 || cacheWrite != 100 || reasoning != 50 {
+		t.Fatalf("series token breakdown wrong: in=%d out=%d cached=%d write=%d reasoning=%d",
+			in, out, cached, cacheWrite, reasoning)
 	}
 
 	// A user scope must narrow every roll-up.

@@ -15,6 +15,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Badge } from '@/components/ui/badge'
 import { StatusBadge } from '@/components/common/status-badge'
 import { api } from '@/lib/endpoints'
+import { useTheme } from '@/hooks/theme'
 import {
   formatCompact, formatDuration, formatNumber, formatPercent, formatUsd,
 } from '@/lib/format'
@@ -79,6 +80,10 @@ export function OverviewPage() {
         <>
           <SummaryCards data={data} />
 
+          <div className="mt-4">
+            <TokenBreakdown data={data} />
+          </div>
+
           <div className="mt-4 grid gap-4 lg:grid-cols-3">
             <Card className="lg:col-span-2">
               <CardHeader>
@@ -99,6 +104,21 @@ export function OverviewPage() {
               </CardHeader>
               <CardContent>
                 <ModelBarChart data={data} />
+              </CardContent>
+            </Card>
+          </div>
+
+          <div className="mt-4">
+            <Card>
+              <CardHeader>
+                <CardTitle>{t('charts.tokenTrend')}</CardTitle>
+                <CardDescription>
+                  {t('charts.tokenTrendDesc')} ·{' '}
+                  {range === '24h' ? t('byHour') : t('byDay')}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <TokenTrendChart data={data} />
               </CardContent>
             </Card>
           </div>
@@ -224,6 +244,203 @@ function SummaryCards({ data }: { data: Overview }) {
   )
 }
 
+// ---- token breakdown ----
+
+// TokenBreakdown splits the headline total into its parts. Cached and
+// cache-write tokens are subsets of input; reasoning is a subset of output,
+// so the total stays input + output and every part's share of that whole adds
+// up to 100%. The two groups are drawn as stacked bars on one shared axis so
+// the input/output split and the composition inside each are both readable.
+function TokenBreakdown({ data }: { data: Overview }) {
+  const { t } = useTranslation('overview')
+  // Token colours are concrete hex values read from <html>, so the stacked
+  // bars must recompute when the theme flips or canvas keeps the old hues.
+  const { resolved } = useTheme()
+  const s = data.summary
+  const total = s.input_tokens + s.output_tokens
+  const share = (n: number) => (total > 0 ? n / total : 0)
+
+  const groups = React.useMemo(() => {
+    const freshInput = Math.max(0, s.input_tokens - s.cached_tokens - s.cache_write_tokens)
+    const visibleOutput = Math.max(0, s.output_tokens - s.reasoning_tokens)
+    return [
+      {
+        key: 'input',
+        label: t('cards.tokenBreakdown.inputGroup'),
+        total: s.input_tokens,
+        parts: [
+          {
+            key: 'input', color: '--token-input', value: freshInput,
+            label: t('cards.tokenBreakdown.input'), hint: t('cards.tokenBreakdown.inputHint'),
+          },
+          {
+            key: 'cacheRead', color: '--token-cache-read', value: s.cached_tokens,
+            label: t('cards.tokenBreakdown.cacheRead'), hint: t('cards.tokenBreakdown.cacheReadHint'),
+          },
+          {
+            key: 'cacheWrite', color: '--token-cache-write', value: s.cache_write_tokens,
+            label: t('cards.tokenBreakdown.cacheWrite'), hint: t('cards.tokenBreakdown.cacheWriteHint'),
+          },
+        ],
+      },
+      {
+        key: 'output',
+        label: t('cards.tokenBreakdown.outputGroup'),
+        total: s.output_tokens,
+        parts: [
+          {
+            key: 'output', color: '--token-output', value: visibleOutput,
+            label: t('cards.tokenBreakdown.output'), hint: t('cards.tokenBreakdown.outputHint'),
+          },
+          {
+            key: 'reasoning', color: '--token-reasoning', value: s.reasoning_tokens,
+            label: t('cards.tokenBreakdown.reasoning'), hint: t('cards.tokenBreakdown.reasoningHint'),
+          },
+        ],
+      },
+    ]
+  }, [s, t])
+
+  const option = React.useMemo(() => {
+    const c = chartColors()
+    const css = getComputedStyle(document.documentElement)
+    const readVar = (name: string, fallback: string) =>
+      css.getPropertyValue(name).trim() || fallback
+    // A 2px stroke in the card surface separates stacked segments without
+    // drawing a border around the marks.
+    const surface = readVar('--card', '#ffffff')
+    const series = groups.flatMap((g, gi) => {
+      const last = [...g.parts].reverse().find((p) => p.value > 0)
+      return g.parts.map((p) => ({
+        name: p.label,
+        type: 'bar' as const,
+        stack: 'tokens',
+        barMaxWidth: 20,
+        itemStyle: {
+          color: readVar(p.color, '#888888'),
+          borderColor: surface,
+          borderWidth: 2,
+        },
+        emphasis: { focus: 'series' as const },
+        // Each part fills only the row of its own group; the other row is
+        // empty so the stacks stay independent on the shared 0..max axis.
+        // A zero-value part is left out of the chart entirely: a degenerate
+        // segment would still paint its 2px surface stroke as a sliver.
+        data: [0, 1].map((i) =>
+          i === gi && p.value > 0
+            ? {
+              value: p.value,
+              itemStyle: p.key === last?.key ? { borderRadius: [0, 4, 4, 0] } : undefined,
+            }
+            : null,
+        ),
+      }))
+    })
+    return {
+      tooltip: {
+        trigger: 'axis' as const,
+        axisPointer: { type: 'shadow' as const },
+        formatter: (params: unknown) => {
+          const rows = (Array.isArray(params) ? params : [params]) as Array<{
+            marker?: string
+            seriesName?: string
+            value?: unknown
+          }>
+          return rows
+            .filter((p) => typeof p.value === 'number' && p.value > 0)
+            .map((p) => {
+              const v = p.value as number
+              return `${p.marker ?? ''}${p.seriesName ?? ''} <b>${formatNumber(v)}</b> ` +
+                `<span style="opacity:.65">${formatPercent(v / total)}</span>`
+            })
+            .join('<br/>')
+        },
+      },
+      grid: { left: 4, right: 12, top: 4, bottom: 4, containLabel: true },
+      xAxis: {
+        type: 'value' as const,
+        axisLabel: { fontSize: 10, color: c.axis, formatter: (v: number) => formatCompact(v) },
+        axisLine: { show: false },
+        splitLine: { lineStyle: { color: c.line } },
+      },
+      yAxis: {
+        type: 'category' as const,
+        inverse: true,
+        data: groups.map((g) => g.label),
+        axisTick: { show: false },
+        axisLine: { lineStyle: { color: c.line } },
+        axisLabel: { fontSize: 11, color: c.axis },
+      },
+      series,
+    }
+  }, [groups, total, resolved])
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t('cards.tokenBreakdown.title')}</CardTitle>
+        <CardDescription>{t('cards.tokenBreakdown.description')}</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {total === 0 ? (
+          <div className="py-8 text-center text-sm text-muted-foreground">
+            {t('cards.tokenBreakdown.noTokens')}
+          </div>
+        ) : (
+          <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] md:items-start">
+            <div>
+              <div className="text-xs font-medium text-muted-foreground">{t('cards.tokenBreakdown.total')}</div>
+              <div className="mt-1 text-3xl font-semibold tracking-tight">{formatCompact(total)}</div>
+              <div className="mt-1 text-xs tabular-nums text-muted-foreground">
+                {t('cards.tokenBreakdown.inOut', {
+                  input: formatCompact(s.input_tokens), output: formatCompact(s.output_tokens),
+                })}
+              </div>
+              <div className="mt-4">
+                <EChart option={option} height={140} />
+              </div>
+            </div>
+            {/* The list is the legend and the table view: every part keeps its
+                own figure and share even where a stacked segment is too small. */}
+            <div className="divide-y">
+              {groups.map((g) => (
+                <div key={g.key} className="py-2">
+                  <div className="flex items-center justify-between gap-3 pb-1 text-xs font-medium text-muted-foreground">
+                    <span>{g.label}</span>
+                    <span className="tabular-nums">
+                      {formatNumber(g.total)} · {formatPercent(share(g.total))}
+                    </span>
+                  </div>
+                  <ul className="text-sm">
+                    {g.parts.map((p) => (
+                      <li key={p.key} className="flex items-center justify-between gap-3 py-1.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: `var(${p.color})` }}
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate">{p.label}</div>
+                            <div className="text-xs text-muted-foreground">{p.hint}</div>
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right tabular-nums">
+                          <div>{formatNumber(p.value)}</div>
+                          <div className="text-xs text-muted-foreground">{formatPercent(share(p.value))}</div>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 // ---- charts ----
 
 // ECharts paints to a canvas and cannot resolve CSS variables, so the palette
@@ -301,6 +518,66 @@ function TrendChart({ data }: { data: Overview }) {
       ],
     }
   }, [data, t])
+  return <EChart option={option} height={300} />
+}
+
+// TokenTrendChart stacks the same five parts per bucket. Input and output
+// lines share one y-axis (tokens); a dual axis would invent a correlation.
+function TokenTrendChart({ data }: { data: Overview }) {
+  const { t } = useTranslation('overview')
+  // Canvas colors are concrete values, so the palette must be re-read when the
+  // theme flips; without it the chart keeps the previous mode's hues.
+  const { resolved } = useTheme()
+  const option = React.useMemo(() => {
+    const c = chartColors()
+    const axisStyle = {
+      axisLabel: { fontSize: 10, color: c.axis },
+      axisLine: { lineStyle: { color: c.line } },
+      splitLine: { lineStyle: { color: c.line } },
+    }
+    const freshInput = (b: typeof data.series[number]) =>
+      Math.max(0, b.input_tokens - b.cached_tokens - b.cache_write_tokens)
+    const visibleOutput = (b: typeof data.series[number]) =>
+      Math.max(0, b.output_tokens - b.reasoning_tokens)
+    const series = [
+      { key: 'input', label: t('cards.tokenBreakdown.input'), color: '--token-input', pick: freshInput },
+      { key: 'cacheRead', label: t('cards.tokenBreakdown.cacheRead'), color: '--token-cache-read', pick: (b: typeof data.series[number]) => b.cached_tokens },
+      { key: 'cacheWrite', label: t('cards.tokenBreakdown.cacheWrite'), color: '--token-cache-write', pick: (b: typeof data.series[number]) => b.cache_write_tokens },
+      { key: 'output', label: t('cards.tokenBreakdown.output'), color: '--token-output', pick: visibleOutput },
+      { key: 'reasoning', label: t('cards.tokenBreakdown.reasoning'), color: '--token-reasoning', pick: (b: typeof data.series[number]) => b.reasoning_tokens },
+    ]
+    const css = getComputedStyle(document.documentElement)
+    const readVar = (name: string) => css.getPropertyValue(name).trim()
+    return {
+      tooltip: {
+        trigger: 'axis' as const,
+        axisPointer: { type: 'shadow' as const },
+        valueFormatter: (v: number) => formatNumber(v),
+      },
+      legend: { right: 0, top: 0, textStyle: { fontSize: 11 }, itemWidth: 12, itemHeight: 8 },
+      grid: { left: 8, right: 24, top: 36, bottom: 8, containLabel: true },
+      xAxis: {
+        type: 'category' as const,
+        data: data.series.map((b) => b.t.replace('T', ' ').slice(5, 16)),
+        ...axisStyle,
+      },
+      yAxis: {
+        type: 'value' as const,
+        axisLabel: { fontSize: 10, color: c.axis, formatter: (v: number) => formatCompact(v) },
+        splitLine: { lineStyle: { color: c.line } },
+      },
+      series: series.map((s) => ({
+        name: s.label,
+        type: 'bar' as const,
+        stack: 'tokens',
+        barMaxWidth: 18,
+        itemStyle: { color: readVar(s.color), borderWidth: 0 },
+        emphasis: { focus: 'series' as const },
+        data: data.series.map((b) => s.pick(b)),
+      })),
+    }
+  }, [data, t, resolved])
+  if (data.series.length === 0) return <Empty />
   return <EChart option={option} height={300} />
 }
 
@@ -417,7 +694,7 @@ function ScopeChart({ data }: { data: Overview }) {
           label: { show: false },
           itemStyle: { borderColor: 'transparent', borderWidth: 2 },
           data: data.error_scopes.map((s, i) => ({
-            name: t(`app:scope.${s.scope || 'unknown'}`, { defaultValue: s.scope || '—' }),
+            name: t(`overview:scope.${s.scope || 'unknown'}`, { defaultValue: s.scope || '—' }),
             value: s.count,
             itemStyle: { color: colors[i % colors.length] },
           })),

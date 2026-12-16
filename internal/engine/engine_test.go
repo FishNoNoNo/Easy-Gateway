@@ -869,3 +869,101 @@ func TestUpstreamErrorReleasesJSSession(t *testing.T) {
 		}
 	}
 }
+
+// TestStreamReasoningAndCachePersisted: reasoning tokens, cache reads and cache
+// writes reported on the trailing usage frame must reach the request row.
+func TestStreamReasoningAndCachePersisted(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"a"}}],"usage":{"prompt_tokens":100,"completion_tokens":60,"prompt_tokens_details":{"cached_tokens":20,"cache_write_tokens":10},"completion_tokens_details":{"reasoning_tokens":15}}}`+"\n\n")
+		fl.Flush()
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		fl.Flush()
+	}))
+	defer up.Close()
+
+	st, err := store.Open(context.Background(), store.Config{
+		Driver: string(store.SQLite),
+		DSN:    filepath.Join(t.TempDir(), "stream-reasoning.db"),
+		Log:    testLogger(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	lp := buildProvider(t, "z", zeroJSSrc(up.URL), false)
+	eng := setup(t, map[string]*provider.LoadedProvider{"z": lp})
+	eng.cfg.Store = st
+	eng.cfg.Billing = nil
+
+	req := &protocol.CanonicalRequest{Model: "chat-z", Kind: protocol.KindChat, Stream: true}
+	req.SetRawBody([]byte(`{"model":"chat-z","stream":true,"messages":[]}`))
+	res, err := eng.Do(context.Background(), Request{TraceID: "stream-reasoning", Req: req, Stream: true})
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	for range res.Stream {
+	}
+	row := waitRequestRow(t, st, "stream-reasoning")
+	if row.InputTokens != 100 || row.OutputTokens != 60 || row.CachedTokens != 20 ||
+		row.CacheWriteTokens != 10 || row.ReasoningTokens != 15 {
+		t.Fatalf("usage not persisted: %+v", row)
+	}
+}
+
+// anthropicSameFormatSrc declares a single anthropic endpoint so an Anthropic
+// client's request is passed through natively and its stream is tapped by the
+// usage scanner rather than the converter.
+func anthropicSameFormatSrc(baseURL string) string {
+	return `defineProvider({
+  apiVersion: 1, id: 'a', name: 'A', baseUrl: '` + baseURL + `',
+  auth: { type: 'bearer' },
+  models: [{ id: 'chat-a', kind: 'chat',
+    endpoints: [{ format: 'anthropic', path: '/v1/messages' }],
+    pricing: { inputPerMTok: 1, outputPerMTok: 2 } }]
+})`
+}
+
+// TestSameFormatAnthropicStreamKeepsInputUsage: message_start carries the input
+// and cache counters, message_delta carries only output_tokens. The scanner
+// must not let the later partial frame erase the earlier totals.
+func TestSameFormatAnthropicStreamKeepsInputUsage(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":5,\"cache_creation_input_tokens\":2,\"output_tokens\":1}}}\n\n")
+		_, _ = io.WriteString(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n")
+		_, _ = io.WriteString(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}\n\n")
+		_, _ = io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer up.Close()
+
+	st, err := store.Open(context.Background(), store.Config{
+		Driver: string(store.SQLite),
+		DSN:    filepath.Join(t.TempDir(), "anthropic-stream.db"),
+		Log:    testLogger(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	lp := buildProvider(t, "a", anthropicSameFormatSrc(up.URL), false)
+	eng := setup(t, map[string]*provider.LoadedProvider{"a": lp})
+	eng.cfg.Store = st
+	eng.cfg.Billing = nil
+
+	raw := []byte(`{"model":"chat-a","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	req := &protocol.CanonicalRequest{Model: "chat-a", Kind: protocol.KindChat, Stream: true, ClientFormat: "anthropic"}
+	req.SetRawBody(raw)
+	req.ClientBody = raw
+	res, err := eng.Do(context.Background(), Request{TraceID: "anthropic-stream", Req: req, Stream: true})
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	for range res.Stream {
+	}
+	row := waitRequestRow(t, st, "anthropic-stream")
+	if row.InputTokens != 17 || row.OutputTokens != 9 || row.CachedTokens != 5 || row.CacheWriteTokens != 2 {
+		t.Fatalf("usage: in=%d out=%d cached=%d write=%d", row.InputTokens, row.OutputTokens, row.CachedTokens, row.CacheWriteTokens)
+	}
+}

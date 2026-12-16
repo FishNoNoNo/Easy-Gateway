@@ -381,6 +381,7 @@ func (s *Server) handleOverview(c *gin.Context) {
 			"avg_ttfb_ms":  agg.AvgTTFB,
 			"input_tokens": agg.InputToken, "output_tokens": agg.OutputToken,
 			"cached_tokens": agg.CachedToken, "cache_write_tokens": agg.CacheWriteToken,
+			"reasoning_tokens": agg.ReasoningToken,
 			"stream_requests": agg.StreamRequests,
 			"retried_requests": agg.RetriedRequests, "retry_attempts": agg.RetryAttempts,
 			"images":         agg.Images,
@@ -985,13 +986,14 @@ func (s *Server) handleExportRequests(c *gin.Context) {
 	c.Header("Content-Type", "text/csv; charset=utf-8")
 	c.Header("Content-Disposition", "attachment; filename=requests.csv")
 	_, _ = c.Writer.Write([]byte("\ufeff")) // BOM so Excel reads UTF-8
-	_, _ = c.Writer.Write([]byte("id,created_at,trace_id,user_id,model,provider,status,http_status,latency_ms,ttfb_ms,input,output,cached,cost_micros,error_code,gateway_key_id\n"))
+	_, _ = c.Writer.Write([]byte("id,created_at,trace_id,user_id,model,provider,status,http_status,latency_ms,ttfb_ms,input,output,cached,cache_write,reasoning,cost_micros,error_code,gateway_key_id\n"))
 	for _, rec := range rows {
 		line := strings.Join([]string{
 			i64(rec.ID), rec.CreatedAt.UTC().Format(time.RFC3339), rec.TraceID, rec.UserID,
 			rec.PublicModel, rec.ProviderID, rec.Status, i64(int64(rec.HTTPStatus)),
 			i64(int64(rec.LatencyMs)), i64(int64(rec.TTFBMs)), i64(rec.InputTokens),
-			i64(rec.OutputTokens), i64(rec.CachedTokens), i64(rec.CostMicros), rec.ErrorCode,
+			i64(rec.OutputTokens), i64(rec.CachedTokens), i64(rec.CacheWriteTokens),
+			i64(rec.ReasoningTokens), i64(rec.CostMicros), rec.ErrorCode,
 			rec.GatewayKeyID,
 		}, ",")
 		_, _ = c.Writer.Write([]byte(line + "\n"))

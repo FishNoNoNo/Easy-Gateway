@@ -399,6 +399,11 @@ func toOpenAIUsage(v any) map[string]any {
 	if cacheRead > 0 {
 		details["cached_tokens"] = cacheRead
 	}
+	if cacheWrite > 0 {
+		// Canonical cache-write name, so ParseResponse can split it out of the
+		// input total instead of charging it as ordinary input.
+		details["cache_write_tokens"] = cacheWrite
+	}
 	if len(details) > 0 {
 		res["prompt_tokens_details"] = details
 	}
