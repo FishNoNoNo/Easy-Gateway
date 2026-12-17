@@ -186,6 +186,7 @@ EG_ADMIN_BOOTSTRAP_PASSWORD=my-new-password ./egw --reset-admin
 | `EG_NOTIFY_BACKEND` | `auto` | 跨实例变更通知：`auto` / `redis` / `postgres` / `poll` / `off` |
 | `EG_REDIS_URL` | 空 | 设置后启用 Redis Pub/Sub（可选增强，非必需） |
 | `EG_NOTIFY_POLL_INTERVAL_SECONDS` | `30` | 轮询兜底周期 |
+| `EG_STATS_CACHE_TTL_SECONDS` | `0` | 概览聚合缓存 TTL（秒）；`0` 关闭。设置后优先 Redis（`EG_REDIS_URL`），否则进程内存；连不上自动回退 |
 
 ## 数据库
 

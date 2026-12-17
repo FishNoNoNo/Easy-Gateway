@@ -73,6 +73,8 @@ export interface ModelUsage {
   avg_latency_ms: number
   input_tokens: number
   output_tokens: number
+  cached_tokens: number
+  cache_write_tokens: number
   reasoning_tokens: number
 }
 
@@ -135,6 +137,26 @@ export interface RoutingEntry {
   targets: string[]
 }
 
+/** One weekday×hour bucket of the activity heatmap. Weekday 0 = Sunday. */
+export interface ActivityCell {
+  weekday: number
+  hour: number
+  count: number
+  cost_micros: number
+  errors: number
+}
+
+/** One user → model → provider flow for the sankey diagram. */
+export interface FlowRow {
+  user_id: string
+  public_model: string
+  provider_id: string
+  count: number
+  cost_micros: number
+  input_tokens: number
+  output_tokens: number
+}
+
 export interface Overview {
   range: string
   summary: OverviewSummary
@@ -147,6 +169,10 @@ export interface Overview {
   providers: ProviderUsage[]
   /** Global tenant ranking; empty for a non-admin or a scoped view. */
   top_users: UserUsage[]
+  /** Last 30 days, independent of `range`. */
+  heatmap: ActivityCell[]
+  /** Admin only. */
+  flows: FlowRow[]
   breakers: Breaker[]
   routing: RoutingEntry[]
 }

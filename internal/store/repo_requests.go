@@ -129,14 +129,14 @@ type RequestAggregate struct {
 	CachedToken     int64 `json:"cached_tokens"`
 	CacheWriteToken int64 `json:"cache_write_tokens"`
 	// ReasoningToken is a subset of OutputToken.
-	ReasoningToken  int64 `json:"reasoning_tokens"`
-	StreamRequests  int64 `json:"stream_requests"`
-	RetriedRequests int64 `json:"retried_requests"`
-	RetryAttempts   int64 `json:"retry_attempts"`
-	Images          int64 `json:"images"`
+	ReasoningToken  int64   `json:"reasoning_tokens"`
+	StreamRequests  int64   `json:"stream_requests"`
+	RetriedRequests int64   `json:"retried_requests"`
+	RetryAttempts   int64   `json:"retry_attempts"`
+	Images          int64   `json:"images"`
 	MediaSeconds    float64 `json:"media_seconds"`
-	Chars           int64 `json:"chars"`
-	EstimatedUsage  int64 `json:"estimated_usage"`
+	Chars           int64   `json:"chars"`
+	EstimatedUsage  int64   `json:"estimated_usage"`
 }
 
 // Overview computes totals since a point in time. userID == "" means all users.
@@ -429,14 +429,16 @@ func parseBucketTime(v string) (time.Time, error) {
 
 // ModelUsage is per-model aggregation for the distribution chart and table.
 type ModelUsage struct {
-	PublicModel     string  `json:"public_model"`
-	Count           int64   `json:"count"`
-	Errors          int64   `json:"errors"`
-	CostMicros      int64   `json:"cost_micros"`
-	AvgLatency      float64 `json:"avg_latency_ms"`
-	InputTokens     int64   `json:"input_tokens"`
-	OutputTokens    int64   `json:"output_tokens"`
-	ReasoningTokens int64   `json:"reasoning_tokens"`
+	PublicModel      string  `json:"public_model"`
+	Count            int64   `json:"count"`
+	Errors           int64   `json:"errors"`
+	CostMicros       int64   `json:"cost_micros"`
+	AvgLatency       float64 `json:"avg_latency_ms"`
+	InputTokens      int64   `json:"input_tokens"`
+	OutputTokens     int64   `json:"output_tokens"`
+	CachedTokens     int64   `json:"cached_tokens"`
+	CacheWriteTokens int64   `json:"cache_write_tokens"`
+	ReasoningTokens  int64   `json:"reasoning_tokens"`
 }
 
 // TopModels returns the busiest models in the window.
@@ -452,6 +454,8 @@ func (s *Store) TopModels(ctx context.Context, since time.Time, limit int, userI
 			COALESCE(avg(latency_ms),0) AS avg_latency,
 			COALESCE(sum(input_tokens),0) AS input_tokens,
 			COALESCE(sum(output_tokens),0) AS output_tokens,
+			COALESCE(sum(cached_tokens),0) AS cached_tokens,
+			COALESCE(sum(cache_write_tokens),0) AS cache_write_tokens,
 			COALESCE(sum(reasoning_tokens),0) AS reasoning_tokens`).
 		Where("created_at >= ?", since), userID).
 		Group("public_model").
@@ -512,6 +516,71 @@ func (s *Store) TopFailures(ctx context.Context, since time.Time, limit int, use
 		})
 	}
 	return out, nil
+}
+
+// ActivityCell is one weekday×hour bucket of the activity heatmap. Weekday
+// follows time.Weekday (0 = Sunday) and Hour is the stored UTC hour (0–23).
+type ActivityCell struct {
+	Weekday    int   `json:"weekday"`
+	Hour       int   `json:"hour"`
+	Count      int64 `json:"count"`
+	CostMicros int64 `json:"cost_micros"`
+	Errors     int64 `json:"errors"`
+}
+
+// ActivityHeatmap counts requests per weekday and hour of day. The SQL date
+// functions differ per dialect, so the expression is chosen here.
+func (s *Store) ActivityHeatmap(ctx context.Context, since time.Time, userID string) ([]ActivityCell, error) {
+	var dow, hour string
+	switch s.Dialect {
+	case Postgres:
+		dow, hour = "EXTRACT(DOW FROM created_at)::int", "EXTRACT(HOUR FROM created_at)::int"
+	case MySQL:
+		dow, hour = "DAYOFWEEK(created_at)-1", "HOUR(created_at)"
+	default: // SQLite; %w is 0=Sunday, matching time.Weekday.
+		dow, hour = "CAST(strftime('%w', created_at) AS INTEGER)", "CAST(strftime('%H', created_at) AS INTEGER)"
+	}
+	out := []ActivityCell{}
+	err := withUser(s.DB.WithContext(ctx).Model(&Request{}).
+		Select(fmt.Sprintf(`%s AS weekday, %s AS hour, count(*) AS count,
+			COALESCE(sum(cost_micros),0) AS cost_micros,
+			COALESCE(sum(CASE WHEN status = 'error' THEN 1 ELSE 0 END),0) AS errors`, dow, hour)).
+		Where("created_at >= ?", since), userID).
+		Group("weekday, hour").
+		Scan(&out).Error
+	return out, err
+}
+
+// FlowRow is one user→model→provider flow for the sankey diagram. Empty
+// dimensions are omitted; callers decide how to bucket the remainder.
+type FlowRow struct {
+	UserID       string `json:"user_id"`
+	PublicModel  string `json:"public_model"`
+	ProviderID   string `json:"provider_id"`
+	Count        int64  `json:"count"`
+	CostMicros   int64  `json:"cost_micros"`
+	InputTokens  int64  `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
+}
+
+// Flows aggregates traffic by user, model and provider. Rows are ordered by
+// request count descending and capped so the chart stays legible and the
+// response bounded; the client folds the tail into "Other".
+func (s *Store) Flows(ctx context.Context, since time.Time, userID string, limit int) ([]FlowRow, error) {
+	if limit <= 0 {
+		limit = 24
+	}
+	out := []FlowRow{}
+	err := withUser(s.DB.WithContext(ctx).Model(&Request{}).
+		Select(`user_id, public_model, provider_id, count(*) AS count,
+			COALESCE(sum(cost_micros),0) AS cost_micros,
+			COALESCE(sum(input_tokens),0) AS input_tokens,
+			COALESCE(sum(output_tokens),0) AS output_tokens`).
+		Where("created_at >= ?", since), userID).
+		Group("user_id, public_model, provider_id").
+		Order("count DESC").Limit(limit).
+		Scan(&out).Error
+	return out, err
 }
 
 // scopeWhere narrows a query to one user when id is non-empty. Callers pass ""

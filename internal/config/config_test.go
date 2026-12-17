@@ -34,6 +34,10 @@ func TestLoadDefaultsAndValidate(t *testing.T) {
 	if c.StreamIdle != 120*time.Second || c.HeartbeatInterval != 15*time.Second {
 		t.Fatalf("stream defaults: idle=%v heartbeat=%v", c.StreamIdle, c.HeartbeatInterval)
 	}
+	// The stats cache is opt-in only when a TTL is set.
+	if c.StatsCacheTTL != 0 {
+		t.Fatalf("stats cache default must be off, got %v", c.StatsCacheTTL)
+	}
 }
 
 func TestLoadStreamTimeouts(t *testing.T) {
@@ -46,6 +50,18 @@ func TestLoadStreamTimeouts(t *testing.T) {
 	}
 	if c.StreamIdle != 45*time.Second || c.HeartbeatInterval != 5*time.Second {
 		t.Fatalf("idle=%v heartbeat=%v", c.StreamIdle, c.HeartbeatInterval)
+	}
+}
+
+func TestLoadStatsCacheTTL(t *testing.T) {
+	t.Setenv("EG_MASTER_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	t.Setenv("EG_STATS_CACHE_TTL_SECONDS", "30")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.StatsCacheTTL != 30*time.Second {
+		t.Fatalf("stats cache ttl = %v, want 30s", c.StatsCacheTTL)
 	}
 }
 
@@ -68,5 +84,14 @@ func TestValidateBadLogLevel(t *testing.T) {
 	c.LogLevel = "verbose"
 	if err := c.Validate(); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestValidateStatsCacheTTL(t *testing.T) {
+	c := Default()
+	c.MasterKey = make([]byte, 32)
+	c.StatsCacheTTL = -time.Second
+	if err := c.Validate(); err == nil {
+		t.Fatal("negative stats cache ttl must be rejected")
 	}
 }

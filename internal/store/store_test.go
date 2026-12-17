@@ -616,6 +616,88 @@ func TestDashboardAggregates(t *testing.T) {
 	}
 }
 
+// TestActivityAndFlows checks the two newer dashboard roll-ups: the weekday×hour
+// heatmap and the user→model→provider flows.
+func TestActivityAndFlows(t *testing.T) {
+	st := freshStore(t)
+	ctx := context.Background()
+	// A fixed UTC instant: Wednesday 2026-01-07 14:xx UTC.
+	at := time.Date(2026, 1, 7, 14, 30, 0, 0, time.UTC)
+	rows := []*Request{
+		{
+			TraceID: "h1", InstanceID: "i", UserID: "u-a", PublicModel: "m1",
+			Kind: "chat", ProviderID: "p1", Status: "success",
+			CreatedAt: at, CostMicros: 100, InputTokens: 10, OutputTokens: 2,
+			Currency: "USD", BillingState: "settled",
+		},
+		{
+			TraceID: "h2", InstanceID: "i", UserID: "u-a", PublicModel: "m1",
+			Kind: "chat", ProviderID: "p1", Status: "error",
+			CreatedAt: at.Add(5 * time.Minute), CostMicros: 50,
+			Currency: "USD", BillingState: "settled",
+		},
+		{
+			TraceID: "h3", InstanceID: "i", UserID: "u-b", PublicModel: "m2",
+			Kind: "chat", ProviderID: "p2", Status: "success",
+			CreatedAt: at, CostMicros: 400, InputTokens: 30, OutputTokens: 8,
+			Currency: "USD", BillingState: "settled",
+		},
+	}
+	for _, r := range rows {
+		if err := st.InsertRequest(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	heat, err := st.ActivityHeatmap(ctx, at.Add(-30*24*time.Hour), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wed14, total int64
+	for _, c := range heat {
+		total += c.Count
+		if c.Weekday == int(time.Wednesday) && c.Hour == 14 {
+			wed14 += c.Count
+			if c.CostMicros != 550 || c.Errors != 1 {
+				t.Fatalf("heatmap cell totals wrong: %+v", c)
+			}
+		}
+	}
+	if total != 3 || wed14 != 3 {
+		t.Fatalf("heatmap grouping wrong: total=%d wed14=%d cells=%+v", total, wed14, heat)
+	}
+	// A user scope must narrow the heatmap too.
+	heatA, _ := st.ActivityHeatmap(ctx, at.Add(-30*24*time.Hour), "u-a")
+	var countA int64
+	for _, c := range heatA {
+		countA += c.Count
+	}
+	if countA != 2 {
+		t.Fatalf("scoped heatmap should count 2, got %d", countA)
+	}
+
+	flows, err := st.Flows(ctx, at.Add(-time.Hour), "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(flows) != 2 {
+		t.Fatalf("expected 2 flow rows, got %+v", flows)
+	}
+	// Ordered by request count descending: u-a/m1/p1 (2) first.
+	if flows[0].UserID != "u-a" || flows[0].PublicModel != "m1" ||
+		flows[0].ProviderID != "p1" || flows[0].Count != 2 {
+		t.Fatalf("top flow row wrong: %+v", flows[0])
+	}
+	if flows[1].UserID != "u-b" || flows[1].InputTokens != 30 || flows[1].OutputTokens != 8 {
+		t.Fatalf("second flow row wrong: %+v", flows[1])
+	}
+	// A user scope narrows flows as well.
+	flowsB, _ := st.Flows(ctx, at.Add(-time.Hour), "u-b", 10)
+	if len(flowsB) != 1 || flowsB[0].UserID != "u-b" {
+		t.Fatalf("scoped flows wrong: %+v", flowsB)
+	}
+}
+
 // TestRequestsPageScopesToUser covers the list endpoint path.
 func TestRequestsPageScopesToUser(t *testing.T) {
 	st := freshStore(t)

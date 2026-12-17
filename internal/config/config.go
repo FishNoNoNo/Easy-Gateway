@@ -65,6 +65,11 @@ type Config struct {
 	RedisURL string
 	// NotifyPollInterval is the fallback refresh period.
 	NotifyPollInterval time.Duration
+
+	// StatsCacheTTL enables a read-through cache for expensive dashboard
+	// aggregations. Zero disables it. Backed by Redis when RedisURL is set,
+	// otherwise per-process memory.
+	StatsCacheTTL time.Duration
 }
 
 // Default returns the documented defaults.
@@ -93,6 +98,7 @@ func Default() Config {
 		JobWorkers:         8,
 		NotifyBackend:      "auto",
 		NotifyPollInterval: 30 * time.Second,
+		StatsCacheTTL:      0,
 	}
 }
 
@@ -230,6 +236,11 @@ func Load() (Config, error) {
 			c.NotifyPollInterval = time.Duration(n) * time.Second
 		}
 	}
+	if v, ok := get("STATS_CACHE_TTL_SECONDS"); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.StatsCacheTTL = time.Duration(n) * time.Second
+		}
+	}
 
 	// Master key: EG_MASTER_KEY (base64, 32 bytes) or ./master.key (0600).
 	if v, ok := get("MASTER_KEY"); ok {
@@ -295,6 +306,9 @@ func (c *Config) Validate() error {
 	}
 	if c.NotifyBackend == "postgres" && c.DBDriver != "postgres" {
 		problems = append(problems, "EG_NOTIFY_BACKEND=postgres requires EG_DB_DRIVER=postgres")
+	}
+	if c.StatsCacheTTL < 0 {
+		problems = append(problems, "EG_STATS_CACHE_TTL_SECONDS must be >= 0")
 	}
 	if len(problems) > 0 {
 		return errors.New("config: " + strings.Join(problems, "; "))

@@ -8,16 +8,19 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/FishNoNoNo/Easy-Gateway/internal/billing"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/cache"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/keypool"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/loader"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/notify"
@@ -55,6 +58,10 @@ type Server struct {
 	AllowedIPs []string
 	// Tokens holds the signing secret and the access/refresh lifetimes.
 	Tokens TokenConfig
+	// StatsCache stores expensive overview aggregates for StatsCacheTTL.
+	// Nil (or a zero TTL) disables caching and reads the database every time.
+	StatsCache    cache.Cache
+	StatsCacheTTL time.Duration
 }
 
 // Routes mounts /api. Each route declares its own guards.
@@ -291,13 +298,16 @@ func (s *Server) audit(c *gin.Context, sess *Session, action, target string, det
 func (s *Server) handleOverview(c *gin.Context) {
 	sess := CurrentSession(c)
 	// range selects the window and bucket size.
+	rangeKey := c.Request.URL.Query().Get("range")
 	window := 24 * time.Hour
 	byHour := true
-	switch c.Request.URL.Query().Get("range") {
+	switch rangeKey {
 	case "7d":
 		window, byHour = 7*24*time.Hour, false
 	case "30d":
 		window, byHour = 30*24*time.Hour, false
+	default:
+		rangeKey = "24h"
 	}
 	now := time.Now().UTC()
 	since := now.Add(-window)
@@ -305,6 +315,25 @@ func (s *Server) handleOverview(c *gin.Context) {
 	// Non-admins see only their own usage.
 	uid := scopeUserID(sess, c.Request.URL.Query().Get("user_id"))
 	ctx := c.Request.Context()
+	// The roll-ups below are the expensive part: several full scans of the
+	// request window. They depend only on (range, scope, role), so the whole
+	// aggregate block is cached and breakers (in-process state) stay live.
+	// A cache miss or Redis error falls through to the database.
+	cacheKey := fmt.Sprintf("eg:overview:v1:%s:%s:%s", rangeKey, uid, sess.Role)
+	if cached, ok := s.overviewCacheGet(ctx, cacheKey); ok {
+		// Per-request fields are filled on the cached copy: they are not part
+		// of the aggregate and must never be served stale across instances.
+		for k, v := range map[string]any{
+			"breakers": breakersFor(sess, s.Breaker),
+			"routing":  routingFor(sess, s.Router),
+		} {
+			if b, err := json.Marshal(v); err == nil {
+				cached[k] = b
+			}
+		}
+		writeJSON(c, 200, cached)
+		return
+	}
 	agg, err := s.Store.Overview(ctx, since, uid)
 	if err != nil {
 		writeErr(c, err)
@@ -316,6 +345,9 @@ func (s *Server) handleOverview(c *gin.Context) {
 	kinds, _ := s.Store.KindBreakdown(ctx, since, uid)
 	scopes, _ := s.Store.ErrorScopes(ctx, since, uid)
 	latency, _ := s.Store.LatencyHistogram(ctx, since, uid)
+	// Activity heatmap is always the last 30 days so it has every weekday and
+	// hour regardless of the selected range.
+	heatmap, _ := s.Store.ActivityHeatmap(ctx, now.Add(-30*24*time.Hour), uid)
 	// Provider shares describe the deployment's routing: admins only.
 	var providers []store.ProviderUsage
 	if sess.Role == RoleAdmin {
@@ -325,6 +357,13 @@ func (s *Server) handleOverview(c *gin.Context) {
 	var users []store.UserUsage
 	if sess.Role == RoleAdmin && uid == "" {
 		users, _ = s.Store.TopUserUsage(ctx, since, 8)
+	}
+	// Flows power the user → model → provider sankey. A scoped view (a single
+	// user or the global view) still uses the same three dimensions; the UI
+	// collapses the user layer when the scope already pins one account.
+	var flows []store.FlowRow
+	if sess.Role == RoleAdmin {
+		flows, _ = s.Store.Flows(ctx, since, uid, 24)
 	}
 	// Encode empty results as [] rather than null.
 	if series == nil {
@@ -345,11 +384,17 @@ func (s *Server) handleOverview(c *gin.Context) {
 	if latency == nil {
 		latency = []store.LatencyBucket{}
 	}
+	if heatmap == nil {
+		heatmap = []store.ActivityCell{}
+	}
 	if providers == nil {
 		providers = []store.ProviderUsage{}
 	}
 	if users == nil {
 		users = []store.UserUsage{}
+	}
+	if flows == nil {
+		flows = []store.FlowRow{}
 	}
 
 	successRate := 0.0
@@ -371,8 +416,8 @@ func (s *Server) handleOverview(c *gin.Context) {
 		errorRate = float64(agg.Failed) / float64(agg.Requests)
 	}
 
-	writeJSON(c, 200, map[string]any{
-		"range": c.Request.URL.Query().Get("range"),
+	payload := map[string]any{
+		"range": rangeKey,
 		"summary": map[string]any{
 			"requests": agg.Requests, "success": agg.Success, "failed": agg.Failed,
 			"pending": agg.Pending,
@@ -394,11 +439,55 @@ func (s *Server) handleOverview(c *gin.Context) {
 		},
 		"series": series, "top_models": topModels, "top_failures": fails,
 		"kinds": kinds, "error_scopes": scopes, "latency": latency,
-		"providers": providers, "top_users": users,
+		"heatmap":    heatmap,
+		"providers":  providers, "top_users": users,
+		"flows": flows,
 		// Breakers and routing describe the whole deployment: admins only.
 		"breakers": breakersFor(sess, s.Breaker),
 		"routing":  routingFor(sess, s.Router),
-	})
+	}
+	s.overviewCacheSet(c.Request.Context(), cacheKey, payload)
+	writeJSON(c, 200, payload)
+}
+
+// liveOverviewKeys are rendered per request and never cached: they reflect
+// in-process breaker state and the routing table, not the request table.
+var liveOverviewKeys = []string{"breakers", "routing"}
+
+// overviewCacheGet returns the cached aggregate payload as raw JSON fields so
+// large integers survive a round trip. It reports false on any miss or error.
+func (s *Server) overviewCacheGet(ctx context.Context, key string) (map[string]json.RawMessage, bool) {
+	if s.StatsCache == nil || s.StatsCacheTTL <= 0 {
+		return nil, false
+	}
+	b, ok := s.StatsCache.Get(ctx, key)
+	if !ok {
+		return nil, false
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, false
+	}
+	return m, true
+}
+
+// overviewCacheSet stores the aggregate payload with its live fields stripped.
+func (s *Server) overviewCacheSet(ctx context.Context, key string, payload map[string]any) {
+	if s.StatsCache == nil || s.StatsCacheTTL <= 0 {
+		return
+	}
+	stripped := make(map[string]any, len(payload))
+	for k, v := range payload {
+		if slices.Contains(liveOverviewKeys, k) {
+			continue
+		}
+		stripped[k] = v
+	}
+	b, err := json.Marshal(stripped)
+	if err != nil {
+		return
+	}
+	s.StatsCache.Set(ctx, key, b, s.StatsCacheTTL)
 }
 
 func (s *Server) handleProviders(c *gin.Context) {

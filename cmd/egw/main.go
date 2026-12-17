@@ -22,6 +22,7 @@ import (
 	"github.com/FishNoNoNo/Easy-Gateway/internal/api/ingress"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/auth"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/billing"
+	"github.com/FishNoNoNo/Easy-Gateway/internal/cache"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/config"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/engine"
 	"github.com/FishNoNoNo/Easy-Gateway/internal/jobrunner"
@@ -240,6 +241,10 @@ func run(resetAdmin bool) error {
 		SelfURL:       selfURL(cfg),
 		Tokens:        admin.DefaultTokenConfig(tokenSecret),
 	}
+	statsCache, closeStatsCache := setupStatsCache(cfg, log)
+	defer closeStatsCache()
+	adminSrv.StatsCache = statsCache
+	adminSrv.StatsCacheTTL = cfg.StatsCacheTTL
 	adminSrv.Routes(r)
 
 	r.GET("/healthz", func(c *gin.Context) {
@@ -354,6 +359,26 @@ func setupNotifyTransport(cfg config.Config, bus *notify.Bus, log *slog.Logger) 
 			"interval", cfg.NotifyPollInterval.String())
 	}
 	return func() {}
+}
+
+// setupStatsCache builds the overview aggregate cache. A TTL of zero disables
+// it (every request aggregates fresh). When a TTL is set it prefers the Redis
+// configured for notifications, so every instance shares one cached copy, and
+// falls back to per-process memory when Redis is absent or unreachable.
+func setupStatsCache(cfg config.Config, log *slog.Logger) (cache.Cache, func()) {
+	if cfg.StatsCacheTTL <= 0 {
+		return nil, func() {}
+	}
+	if cfg.RedisURL != "" {
+		r, err := cache.NewRedis(cfg.RedisURL, log)
+		if err == nil {
+			log.Info("stats cache: redis", "ttl", cfg.StatsCacheTTL.String())
+			return r, func() { _ = r.Close() }
+		}
+		log.Warn("stats cache: redis unavailable; using process memory", "err", err)
+	}
+	log.Info("stats cache: process memory", "ttl", cfg.StatsCacheTTL.String())
+	return cache.NewMemory(64), func() {}
 }
 
 // ensureBootstrapAdmin creates admin@localhost when no user exists yet.
