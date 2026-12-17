@@ -707,6 +707,9 @@ func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedP
 	baseBody := append([]byte(nil), base.Body...)
 
 	if !usesJS(lp) {
+		if err := endpoint.EncodeMultipartIfDeclared(base, cand.Model, ep); err != nil {
+			return nil, nil, nil, protocol.AsGateway(err, "build_upstream")
+		}
 		if err := e.applyAuth(ctx, spec, km, base); err != nil {
 			return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "auth_failed", err.Error()).WithScope(protocol.ScopeProvider)
 		}
@@ -795,6 +798,13 @@ func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedP
 		return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_read", err.Error())
 	}
 	up := requestFromDoc(rb.Request)
+	// Multipart encoding runs last, after hooks have shaped the JSON body: an
+	// adapter marked multipart:true wants multipart/form-data upstream, but its
+	// hooks still edit ctx.request.body as an object.
+	if err := endpoint.EncodeMultipartIfDeclared(up, cand.Model, ep); err != nil {
+		sess.Release()
+		return nil, nil, nil, protocol.AsGateway(err, "build_upstream")
+	}
 	// Auth templates run on the final request, after hooks.
 	if err := e.applyAuth(ctx, spec, km, up); err != nil {
 		sess.Release()
@@ -1021,6 +1031,7 @@ func (e *Engine) handleBuffered(ctx context.Context, req Request, sess *jsengine
 		}
 		u, _ := endpoint.ParseUsageFromHeaders(resp.Header, endpoint.EffectiveUsagePath(cand.Model, ep))
 		costs.usage.Add(u)
+		e.applySpeechCharsFallback(req, cand, costs)
 		costs.usage.PerRequest = 1
 		e.settle(ctx, cand, costs)
 		return Result{Status: resp.StatusCode, Header: clientResponseHeader(spec, resp), Body: body}, nil
@@ -1038,7 +1049,14 @@ func (e *Engine) handleBuffered(ctx context.Context, req Request, sess *jsengine
 	}
 
 	classified, usage, _ := endpoint.ParseResponse(ep.FormatOrDefault(), cand.Model, resp.StatusCode, resp.Header, body)
+	// Declared usage paths override what the format parser read: a non-chat
+	// upstream (DashScope's usage.characters / usage.seconds, for example) sits
+	// outside the chat usage shape, so its counters are declared in the adapter.
+	if up := endpoint.EffectiveUsagePath(cand.Model, ep); up != nil {
+		endpoint.MergeDeclaredUsage(&usage, endpoint.ParseUsagePath(body, up))
+	}
 	costs.usage.Add(usage)
+	e.applySpeechCharsFallback(req, cand, costs)
 
 	// shaped marks a beforeResponseClient body that replaces the upstream one.
 	// The body is swapped in place so every successful path below funnels
@@ -1531,6 +1549,11 @@ func mergeUsage(dst *protocol.Usage, m map[string]any) {
 		switch v := m[k].(type) {
 		case float64:
 			return int64(v)
+		case int64:
+			// sobek exports an integral JS number as int64.
+			return v
+		case int:
+			return int64(v)
 		case json.Number:
 			n, _ := v.Int64()
 			return n
@@ -1591,9 +1614,29 @@ func mergeUsage(dst *protocol.Usage, m map[string]any) {
 	if v := get("chars"); v != 0 {
 		dst.Chars = v
 	}
-	if v, ok := m["duration"].(float64); ok {
+	if v, ok := asFloat(m["duration"]); ok {
 		dst.Duration = v
 	}
+}
+
+// applySpeechCharsFallback fills usage.Chars for speech models when neither the
+// upstream nor a hook reported it: perChar pricing is per input character, and
+// most TTS upstreams return raw audio with no usage at all. Without this a
+// per-char model settles at zero. The input text is counted in runes so Chinese
+// text counts one per character rather than per UTF-8 byte.
+func (e *Engine) applySpeechCharsFallback(req Request, cand router.Candidate, costs *costState) {
+	if cand.Model.Kind != protocol.KindSpeech || costs.usage.Chars != 0 {
+		return
+	}
+	body, err := req.Req.Body()
+	if err != nil {
+		return
+	}
+	text, _ := body["input"].(string)
+	if text == "" {
+		return
+	}
+	costs.usage.Chars = int64(len([]rune(text)))
 }
 
 func retryAfterOf(ge *protocol.GatewayError) time.Duration {

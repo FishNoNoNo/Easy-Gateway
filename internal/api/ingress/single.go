@@ -2,8 +2,10 @@ package ingress
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -91,7 +93,29 @@ func (s *Server) handleCountTokens(c *gin.Context) {
 func decodeCanonical(c *gin.Context, kind protocol.Kind, f inbound.Format) (*protocol.CanonicalRequest, *protocol.GatewayError) {
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return nil, protocol.NewError(protocol.ClassInvalidRequest, "body_too_large",
+				"request body exceeds the limit").WithStatus(http.StatusRequestEntityTooLarge)
+		}
 		return nil, protocol.NewError(protocol.ClassInvalidRequest, "body_read", err.Error())
+	}
+	// Audio transcription/translation clients send multipart/form-data: the
+	// model and options are form fields and the audio is a file part. Decode
+	// it into the canonical JSON body before the usual probe/engine path so
+	// every modality shares one representation.
+	headers := c.Request.Header.Clone()
+	if ct := headers.Get("Content-Type"); strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), "multipart/") {
+		converted, merr := decodeMultipartBody(ct, body)
+		if merr != nil {
+			return nil, protocol.NewError(protocol.ClassInvalidRequest, "invalid_multipart", merr.Error())
+		}
+		body = converted
+		// The canonical body is JSON now. Drop the client's multipart
+		// Content-Type (its boundary described the bytes we replaced); an
+		// adapter that wants multipart upstream declares `multipart: true` and
+		// the encoder sets a fresh boundary there.
+		headers.Del("Content-Type")
 	}
 	// Keep the client's own bytes before conversion: an endpoint that speaks
 	// the same protocol sends them directly, preserving fields the canonical
@@ -119,7 +143,7 @@ func decodeCanonical(c *gin.Context, kind protocol.Kind, f inbound.Format) (*pro
 		Model: probe.Model, Kind: kind, Stream: probe.Stream,
 		ClientFormat: string(f), ClientBody: clientBody,
 		Method: c.Request.Method, Path: c.Request.URL.Path,
-		Headers: c.Request.Header.Clone(), Query: c.Request.URL.Query(),
+		Headers: headers, Query: c.Request.URL.Query(),
 	}
 	req.SetRawBody(body)
 	return req, nil
