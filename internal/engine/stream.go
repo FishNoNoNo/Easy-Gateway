@@ -103,12 +103,15 @@ func (e *Engine) streamLoop(ctx context.Context, cancel context.CancelFunc, req 
 	// terminal event still bills what it streamed.
 	if converter != nil {
 		defer func() {
-			if u := converter.Usage(); u.Input != 0 || u.Output != 0 {
+			if u := converter.Usage(); u.Input != 0 || u.Output != 0 || len(u.RawUsage) > 0 {
 				costs.usage.Input = u.Input
 				costs.usage.Output = u.Output
 				costs.usage.Cached = u.Cached
 				costs.usage.CacheWrite = u.CacheWrite
 				costs.usage.Reasoning = u.Reasoning
+				if len(u.RawUsage) > 0 {
+					costs.usage.RawUsage = u.RawUsage
+				}
 			}
 		}()
 	}
@@ -292,6 +295,9 @@ func (e *Engine) maybeScanUsage(data []byte, path *provider.UsagePath, costs *co
 	if !ok || um == nil {
 		return
 	}
+	// Keep the frame's usage object unmodified so fields the canonical shape
+	// does not map survive to ctx.usage.rawUsage.
+	costs.usage.RawUsage = um
 	var u protocol.Usage
 	switch {
 	case hasKey(um, "prompt_tokens"):

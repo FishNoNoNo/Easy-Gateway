@@ -494,6 +494,7 @@ func usageFromGeminiMetadata(v any) protocol.Usage {
 		return protocol.Usage{}
 	}
 	var out protocol.Usage
+	out.RawUsage = copyMap(u)
 	out.Input = usageInt(u, "promptTokenCount")
 	out.Output = usageInt(u, "candidatesTokenCount") + usageInt(u, "thoughtsTokenCount")
 	out.Cached = usageInt(u, "cachedContentTokenCount")

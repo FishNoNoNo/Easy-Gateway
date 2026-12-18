@@ -97,6 +97,8 @@ declare interface Usage {
   chars?: number
   /** 自定义维度，配合 pricing.perUnit 使用 */
   units?: Record<string, number>
+  /** 上游原始 usage 对象（未做规范化映射），非常规字段从这里取 */
+  rawUsage?: Record<string, any>
 }
 
 declare interface Pricing {

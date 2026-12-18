@@ -22,12 +22,17 @@ type Usage struct {
 	// PerRequest is set to 1 when pricing.perRequest should be applied.
 	PerRequest int64
 	Units      map[string]float64
+	// RawUsage is the upstream's usage object as it was reported, kept
+	// unmodified so fields outside the canonical shape are not lost. It is
+	// exposed on ctx.usage.rawUsage to beforeSettle; Go never prices from it.
+	RawUsage map[string]any `json:"rawUsage,omitempty"`
 }
 
 // IsZero reports whether no usage dimension was recorded.
 func (u Usage) IsZero() bool {
 	return u.Input == 0 && u.Output == 0 && u.Cached == 0 && u.CacheWrite == 0 &&
-		u.Reasoning == 0 && u.Images == 0 && u.Duration == 0 && u.Chars == 0 && len(u.Units) == 0
+		u.Reasoning == 0 && u.Images == 0 && u.Duration == 0 && u.Chars == 0 &&
+		len(u.Units) == 0 && len(u.RawUsage) == 0
 }
 
 // Add merges o into u.
@@ -47,6 +52,14 @@ func (u *Usage) Add(o Usage) {
 		}
 		for k, v := range o.Units {
 			u.Units[k] += v
+		}
+	}
+	if len(o.RawUsage) > 0 {
+		if u.RawUsage == nil {
+			u.RawUsage = make(map[string]any, len(o.RawUsage))
+		}
+		for k, v := range o.RawUsage {
+			u.RawUsage[k] = v
 		}
 	}
 }

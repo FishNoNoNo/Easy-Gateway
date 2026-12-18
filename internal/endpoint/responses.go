@@ -287,6 +287,7 @@ func usageToProtocol(v any) protocol.Usage {
 	var out protocol.Usage
 	out.Input = usageInt(u, "input_tokens")
 	out.Output = usageInt(u, "output_tokens")
+	out.RawUsage = copyMap(u)
 	if d, ok := u["input_tokens_details"].(map[string]any); ok {
 		out.Cached = usageInt(d, "cached_tokens")
 	}

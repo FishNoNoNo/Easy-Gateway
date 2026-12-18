@@ -58,6 +58,7 @@ func (s *AnthropicSSE) Handle(event string, data []byte) (out [][]byte, done boo
 				s.usage.CacheWrite = usageInt(u, "cache_creation_input_tokens")
 				s.usage.Input = usageInt(u, "input_tokens") + s.usage.Cached + s.usage.CacheWrite
 				s.usage.Output = usageInt(u, "output_tokens")
+				s.usage.RawUsage = copyMap(u)
 			}
 		}
 		chunk := s.chunk(map[string]any{"role": "assistant", "content": ""}, nil)
@@ -118,6 +119,7 @@ func (s *AnthropicSSE) Handle(event string, data []byte) (out [][]byte, done boo
 				finish := mapStopReason(sr)
 				if u, ok := ev["usage"].(map[string]any); ok {
 					s.usage.Output = usageInt(u, "output_tokens")
+					s.usage.RawUsage = mergeMaps(s.usage.RawUsage, u)
 				}
 				s.finishReason = finish
 				s.usageSent = true
@@ -272,6 +274,9 @@ func ParseResponse(format string, model provider.ModelSpec, status int, header m
 		if um, ok := resp["usage"].(map[string]any); ok {
 			u = usageFromChatUsage(um)
 		}
+		// The converted usage above is the OpenAI shape; the raw copy must be
+		// the upstream's own Anthropic object, not the converted one.
+		u.RawUsage = RawUsageOf(body, "usage")
 		return resp, u, nil
 	case "responses":
 		return ParseResponsesResponse(body, model)
@@ -298,8 +303,9 @@ func ParseResponse(format string, model provider.ModelSpec, status int, header m
 // Output; both report distinct counters in the details objects.
 func usageFromChatUsage(um map[string]any) protocol.Usage {
 	u := protocol.Usage{
-		Input:  usageInt(um, "prompt_tokens"),
-		Output: usageInt(um, "completion_tokens"),
+		Input:    usageInt(um, "prompt_tokens"),
+		Output:   usageInt(um, "completion_tokens"),
+		RawUsage: copyMap(um),
 	}
 	if d, ok := um["prompt_tokens_details"].(map[string]any); ok {
 		u.Cached = usageInt(d, "cached_tokens")

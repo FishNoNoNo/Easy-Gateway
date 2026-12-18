@@ -60,6 +60,47 @@ func ParseUsagePath(body []byte, path *provider.UsagePath) protocol.Usage {
 	return u
 }
 
+// RawUsageOf decodes a response body and returns the object under key as the
+// upstream reported it, without mapping any fields. Each format names its
+// usage object differently ("usage" for OpenAI/Anthropic, "usageMetadata" for
+// Gemini), so the caller passes the key.
+func RawUsageOf(body []byte, key string) map[string]any {
+	var doc map[string]any
+	if json.Unmarshal(body, &doc) != nil {
+		return nil
+	}
+	m, _ := doc[key].(map[string]any)
+	return m
+}
+
+// copyMap returns a shallow copy of m, so a later map rewrite in the caller
+// cannot mutate the raw usage captured earlier.
+func copyMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+// mergeMaps returns a map with prev's keys overlaid by next's. Stream frames
+// often split one usage object across events (Anthropic: message_start has
+// input, message_delta has output), so the raw copy accumulates instead of
+// being replaced.
+func mergeMaps(prev, next map[string]any) map[string]any {
+	if len(prev) == 0 {
+		return copyMap(next)
+	}
+	out := copyMap(prev)
+	for k, v := range next {
+		out[k] = v
+	}
+	return out
+}
+
 // MergeDeclaredUsage folds declared usage onto parsed usage: a declared
 // non-zero counter overrides what the format parser read, because the
 // declaration is the adapter's explicit word on where the counter lives.

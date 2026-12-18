@@ -1541,6 +1541,9 @@ func usageDoc(u protocol.Usage) map[string]any {
 	if len(u.Units) > 0 {
 		doc["units"] = u.Units
 	}
+	if len(u.RawUsage) > 0 {
+		doc["rawUsage"] = u.RawUsage
+	}
 	return doc
 }
 
