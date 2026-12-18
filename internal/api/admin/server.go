@@ -1650,8 +1650,8 @@ func (s *Server) handlePlaygroundModels(c *gin.Context) {
 // proxy stays a narrow same-origin bridge instead of an open forwarder.
 var playgroundAllow = []string{
 	"/v1/chat/completions", "/v1/embeddings", "/v1/images",
-	"/v1/audio/speech", "/v1/audio/transcriptions", "/v1/moderations", "/v1/rerank",
-	"/v1/videos",
+	"/v1/audio/speech", "/v1/audio/transcriptions", "/v1/audio/translations",
+	"/v1/moderations", "/v1/rerank", "/v1/videos",
 }
 
 // handlePlaygroundStream forwards the upstream response verbatim (SSE frames or

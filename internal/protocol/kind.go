@@ -29,6 +29,17 @@ func (k Kind) Valid() bool {
 	return false
 }
 
+// IsAudio reports whether k is an audio modality. Audio responses travel in
+// the canonical envelope ({id, object, model, created_at, result, usage})
+// instead of the upstream's own shape.
+func (k Kind) IsAudio() bool {
+	switch k {
+	case KindSpeech, KindTranscription, KindTranslation:
+		return true
+	}
+	return false
+}
+
 // JobStatus is the canonical status of an asynchronous job.
 type JobStatus string
 

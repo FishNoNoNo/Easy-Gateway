@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
-  AudioLines, Image as ImageIcon, MessageSquare, Plus, Send, Shapes, Sparkles, Square, Video, X,
+  AudioLines, Image as ImageIcon, Languages, MessageSquare, Mic, Plus, Send, Shapes, Sparkles, Square, Video, X,
 } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -27,6 +27,8 @@ const KINDS: { kind: Kind; icon: typeof MessageSquare }[] = [
   { kind: 'chat', icon: MessageSquare },
   { kind: 'image', icon: ImageIcon },
   { kind: 'speech', icon: AudioLines },
+  { kind: 'transcription', icon: Mic },
+  { kind: 'translation', icon: Languages },
   { kind: 'embedding', icon: Shapes },
   { kind: 'video', icon: Video },
   { kind: 'moderation', icon: Sparkles },
@@ -116,6 +118,12 @@ export function PlaygroundPage() {
           {kind === 'chat' && <ChatPanel model={model} onExchange={setExchange} />}
           {kind === 'image' && <ImagePanel model={model} onExchange={setExchange} />}
           {kind === 'speech' && <SpeechPanel model={model} onExchange={setExchange} />}
+          {kind === 'transcription' && (
+            <AudioUploadPanel model={model} path="/v1/audio/transcriptions" onExchange={setExchange} />
+          )}
+          {kind === 'translation' && (
+            <AudioUploadPanel model={model} path="/v1/audio/translations" onExchange={setExchange} />
+          )}
           {kind === 'embedding' && <EmbeddingPanel model={model} onExchange={setExchange} />}
           {kind === 'video' && <VideoPanel model={model} onExchange={setExchange} />}
           {kind === 'moderation' && <ModerationPanel model={model} onExchange={setExchange} />}
@@ -839,7 +847,8 @@ function SpeechPanel({ model, onExchange }: { model: string; onExchange: (e: Exc
     const payload = { model, input: text, ...extra }
     onExchange({ path: '/v1/audio/speech', request: payload, response: undefined })
     try {
-      // Speech returns binary audio, read from the raw proxy as a blob.
+      // Speech can return binary audio (OpenAI shape) or a JSON document with
+      // an audio URL/data (DashScope shape); the Content-Type picks the path.
       const res = await fetch('/api/playground/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'egw' },
@@ -858,13 +867,26 @@ function SpeechPanel({ model, onExchange }: { model: string; onExchange: (e: Exc
           parsed, raw.trim() || t('speech.failed', { status: res.status })),
         )
       }
+      const contentType = res.headers.get('Content-Type') || ''
+      if (contentType.includes('json')) {
+        const data = (await res.json()) as Record<string, unknown>
+        const src = audioSource(data)
+        if (src) setAudioURL(src)
+        onExchange({
+          path: '/v1/audio/speech',
+          request: payload,
+          response: data,
+          note: t('speech.noteJSON'),
+        })
+        return
+      }
       const blob = await res.blob()
       setAudioURL(URL.createObjectURL(blob))
       onExchange({
         path: '/v1/audio/speech',
         request: payload,
         response: {
-          content_type: res.headers.get('Content-Type') || blob.type || 'application/octet-stream',
+          content_type: contentType || blob.type || 'application/octet-stream',
           bytes: blob.size,
         },
         note: t('speech.note'),
@@ -906,6 +928,130 @@ function SpeechPanel({ model, onExchange }: { model: string; onExchange: (e: Exc
           {busy ? t('speech.synthing') : t('speech.synth')}
         </Button>
         {audioURL && <audio controls src={audioURL} className="w-full" />}
+      </CardContent>
+    </Card>
+  )
+}
+
+/** audioSource digs the playable audio out of the audio envelope's result:
+ *  result.audio.url / result.audio.data, the convention's suggested keys. */
+function audioSource(data: Record<string, unknown>): string {
+  const result = data.result as { audio?: { url?: string; data?: string } } | undefined
+  const src = result && result.audio
+  if (src?.url) return src.url
+  if (src?.data) return `data:audio/wav;base64,${src.data}`
+  return ''
+}
+
+/** fileToDataURI reads a browser File as a data URI for audio_urls. */
+function fileToDataURI(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(reader.error || new Error('failed to read file'))
+    reader.readAsDataURL(file)
+  })
+}
+
+// ---- transcription / translation ----
+
+function AudioUploadPanel({
+  model, path, onExchange,
+}: {
+  model: string
+  /** Public endpoint to call: /v1/audio/transcriptions or /v1/audio/translations. */
+  path: string
+  onExchange: (e: Exchange) => void
+}) {
+  const { t } = useTranslation('playground')
+  // The two kinds share this panel; the strings differ by which one is shown.
+  const key = path.endsWith('/translations') ? 'translation' : 'transcription'
+  const [file, setFile] = React.useState<File | null>(null)
+  const [fields, setFields] = React.useState<ExtraField[]>([])
+  const [fieldErrors, setFieldErrors] = React.useState<string[]>([])
+  const [busy, setBusy] = React.useState(false)
+  const [text, setText] = React.useState('')
+  const inputRef = React.useRef<HTMLInputElement | null>(null)
+
+  const collectMsg = (k: string, kind: 'errReserved' | 'errNumber' | 'errJSON') =>
+    t(`fields.${kind}`, { key: k })
+
+  async function run() {
+    if (!file) {
+      setFieldErrors([t(`${key}.noFile`)])
+      return
+    }
+    const { out: extra, errors } = collect(fields, ['model', 'audio_urls'], collectMsg)
+    if (errors.length > 0) {
+      setFieldErrors(errors)
+      return
+    }
+    setFieldErrors([])
+    setBusy(true)
+    setText('')
+    let summary: Record<string, unknown> = { model }
+    try {
+      const audioURL = await fileToDataURI(file)
+      const payload = { model, audio_urls: [audioURL], ...extra }
+      summary = { model, audio_urls: [file.name], ...extra }
+      onExchange({ path, request: summary, response: undefined })
+      const res = (await api.playgroundProxy(path, payload)) as Record<string, unknown>
+      const result = (res.result || {}) as Record<string, unknown>
+      setText(typeof result.text === 'string' ? result.text : '')
+      onExchange({ path, request: summary, response: res })
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : String(err)
+      toast.error(message)
+      onExchange({ path, request: summary, error: message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t(`${key}.title`)}</CardTitle>
+        <CardDescription>{t(`${key}.desc`)}</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="space-y-1.5">
+          <Label>{t(`${key}.file`)}</Label>
+          <div className="flex items-center gap-2">
+            <input
+              ref={inputRef}
+              type="file"
+              accept="audio/*"
+              className="hidden"
+              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            />
+            <Button type="button" variant="outline" size="sm" onClick={() => inputRef.current?.click()}>
+              {t(`${key}.chooseFile`)}
+            </Button>
+            <span className="truncate text-xs text-muted-foreground">
+              {file ? file.name : t(`${key}.noFileChosen`)}
+            </span>
+          </div>
+        </div>
+        <ExtraFields
+          fields={fields}
+          onChange={setFields}
+          hint={t(`fields.hintDialog${key === 'translation' ? 'Translation' : 'Transcription'}`)}
+        />
+        {fieldErrors.length > 0 && (
+          <p className="text-xs text-red-600 dark:text-red-400">{fieldErrors.join('；')}</p>
+        )}
+        <Button onClick={run} disabled={busy || !file}>
+          {busy ? t(`${key}.running`) : t(`${key}.run`)}
+        </Button>
+        {text && (
+          <div className="space-y-1">
+            <Label>{t(`${key}.result`)}</Label>
+            <pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-sm">
+              {text}
+            </pre>
+          </div>
+        )}
       </CardContent>
     </Card>
   )

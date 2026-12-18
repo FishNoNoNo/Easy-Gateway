@@ -222,7 +222,7 @@ func run(resetAdmin bool) error {
 		Engine: eng, Runner: runner, Router: rt, Registry: registry,
 		Store: st, Keys: keys, Log: log, Pepper: cfg.GatewayKeyPepper,
 		TestKeySecret: secure.TestKeySecret(cfg.MasterKey),
-		Limits:        ingress.Limits{JSON: cfg.BodyLimitJSON, Multipart: cfg.BodyLimitMultipart},
+		Limits:        ingress.Limits{JSON: cfg.BodyLimitJSON},
 	}
 	ingressSrv.Routes(r)
 

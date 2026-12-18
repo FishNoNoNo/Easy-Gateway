@@ -96,7 +96,6 @@ defineProvider({
             endpoints: [{ format: "openai", path: "/v1/audio/transcriptions" }],
             caps: { audioIn: true },
             pricing: { perSecond: 0.0001 },
-            multipart: true,
         },
         {
             id: "omni-moderation-latest",

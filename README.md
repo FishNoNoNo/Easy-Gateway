@@ -177,7 +177,6 @@ EG_ADMIN_BOOTSTRAP_PASSWORD=my-new-password ./egw --reset-admin
 | `EG_HEARTBEAT_INTERVAL_MS` | `15000` | 流式心跳（SSE 注释帧）间隔 |
 | `EG_KEY_LEASE_LOCAL` | `true` | Key 并发租约放到进程内（单实例）；多实例部署请设为 `false` |
 | `EG_BODY_LIMIT_JSON_MB` | `32` | JSON 请求体上限（MB） |
-| `EG_BODY_LIMIT_MULTIPART_MB` | `200` | multipart 请求体上限（MB） |
 | `EG_JS_POOL_SIZE` | `clamp(4, 4×GOMAXPROCS, 64)` | JS 运行时池大小 |
 | `EG_JOB_WORKERS` | `8` | 异步任务轮询并发数（单一领取循环 + 有界并发池） |
 | `EG_RETENTION_REQUESTS_DAYS` | `90` | 调用记录保留天数 |

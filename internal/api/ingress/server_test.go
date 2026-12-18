@@ -54,7 +54,7 @@ func newServer(t *testing.T) *Server {
 	return &Server{
 		Engine: eng, Router: rt, Registry: reg, Log: testLog(),
 		Pepper: "pepper",
-		Limits: Limits{JSON: 1 << 20, Multipart: 1 << 20},
+		Limits: Limits{JSON: 1 << 20},
 	}
 }
 

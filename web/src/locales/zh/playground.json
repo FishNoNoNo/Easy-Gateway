@@ -38,7 +38,9 @@
     "errReserved": "「{{key}}」由表单必填项提供，无需重复添加",
     "errNumber": "「{{key}}」需要一个数字",
     "errJSON": "「{{key}}」不是合法 JSON",
-    "fieldRequired": "必填"
+    "fieldRequired": "必填",
+    "hintDialogTranscription": "其余参数通过「添加字段」加入请求体，例如 language、response_format。",
+    "hintDialogTranslation": "其余参数通过「添加字段」加入请求体，例如 response_format。"
   },
   "chat": {
     "title": "对话",
@@ -63,13 +65,14 @@
   },
   "speech": {
     "title": "语音合成",
-    "desc": "必填：文本。返回二进制音频",
+    "desc": "必填：文本。返回统一响应壳，产物在 result 里",
     "text": "文本",
     "textPlaceholder": "输入要合成的文本",
     "synth": "合成",
     "synthing": "合成中…",
     "failed": "语音合成失败 ({{status}})",
-    "note": "二进制音频，以下为响应头摘要"
+    "note": "二进制音频，以下为响应头摘要",
+    "noteJSON": "JSON 响应，已从响应中取出音频地址"
   },
   "embedding": {
     "title": "向量",
@@ -97,5 +100,27 @@
     "check": "检测",
     "checking": "检测中…"
   },
-  "streamFailed": "流式请求失败 ({{status}})"
+  "streamFailed": "流式请求失败 ({{status}})",
+  "transcription": {
+    "title": "语音转写",
+    "desc": "必填：音频文件（转为 data URI 放进 audio_urls）。同步调用 /v1/audio/transcriptions",
+    "file": "音频文件",
+    "chooseFile": "选择文件",
+    "noFileChosen": "尚未选择文件",
+    "noFile": "请先选择音频文件",
+    "run": "转写",
+    "running": "转写中…",
+    "result": "转写文本"
+  },
+  "translation": {
+    "title": "语音翻译",
+    "desc": "必填：音频文件（转为 data URI 放进 audio_urls）。同步调用 /v1/audio/translations",
+    "file": "音频文件",
+    "chooseFile": "选择文件",
+    "noFileChosen": "尚未选择文件",
+    "noFile": "请先选择音频文件",
+    "run": "翻译",
+    "running": "翻译中…",
+    "result": "翻译文本"
+  }
 }

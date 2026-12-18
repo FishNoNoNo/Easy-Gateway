@@ -44,8 +44,7 @@ type Server struct {
 
 // Limits holds body size caps.
 type Limits struct {
-	JSON      int64
-	Multipart int64
+	JSON int64
 }
 
 // Routes mounts every public endpoint.
@@ -63,8 +62,8 @@ func (s *Server) Routes(r *gin.Engine) {
 	v1.POST("/messages/count_tokens", s.handleCountTokens)
 	v1.POST("/embeddings", s.handleSingle(protocol.KindEmbedding, s.Limits.JSON))
 	v1.POST("/audio/speech", s.handleSingle(protocol.KindSpeech, s.Limits.JSON))
-	v1.POST("/audio/transcriptions", s.handleSingle(protocol.KindTranscription, s.Limits.Multipart))
-	v1.POST("/audio/translations", s.handleSingle(protocol.KindTranslation, s.Limits.Multipart))
+	v1.POST("/audio/transcriptions", s.handleSingle(protocol.KindTranscription, s.Limits.JSON))
+	v1.POST("/audio/translations", s.handleSingle(protocol.KindTranslation, s.Limits.JSON))
 	v1.POST("/moderations", s.handleSingle(protocol.KindModeration, s.Limits.JSON))
 	v1.POST("/rerank", s.handleSingle(protocol.KindRerank, s.Limits.JSON))
 

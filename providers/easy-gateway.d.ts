@@ -97,8 +97,6 @@ declare interface Usage {
   chars?: number
   /** 自定义维度，配合 pricing.perUnit 使用 */
   units?: Record<string, number>
-  /** 上游原始 usage 对象（未做规范化映射），非常规字段从这里取 */
-  rawUsage?: Record<string, any>
 }
 
 declare interface Pricing {
@@ -216,7 +214,7 @@ declare interface RequestSlot {
   /** 大小写不敏感：读写都可以用小写拼写，已存在的 key 不会被重复添加 */
   headers: Record<string, string>
   query: Record<string, string>
-  /** 序列化前的对象；multipart / 二进制由 Go 处理 */
+  /** 序列化前的对象；二进制响应由 Go 处理 */
   body: any
   /**
    * body 实际所属的线格式：openai | anthropic | responses | gemini。
@@ -414,7 +412,8 @@ declare interface ProviderSpec {
   /**
    * 返回客户端前。返回值是客户端响应体：
    *  - query / create：返回值合并到 canonical 任务对象之上
-   *  - sync：返回值作为响应体
+   *  - sync：返回值作为响应体；音频类（speech / transcription / translation）的 sync
+   *    返回值放进响应的 result 字段（自由结构，Go 不校验；未实现时透传上游 JSON）
    */
   beforeResponseClient?(ctx: Ctx): object | void
 
@@ -473,7 +472,6 @@ declare interface ModelSpec {
   businessError?: { codePath: string; okValues: (string | number)[]; messagePath?: string }
   headers?: Record<string, string>
   streamUsage?: boolean
-  multipart?: boolean
   binaryResponse?: boolean
   imageResponse?: 'url' | 'b64_json'
   asyncJob?: AsyncJobSpec
@@ -496,7 +494,6 @@ declare interface Endpoint {
   request?: { modelField?: string; defaults?: Record<string, unknown>; remove?: string[] }
   streamFormat?: 'sse' | 'ndjson' | 'raw'
   streamUsage?: boolean
-  multipart?: boolean
   binaryResponse?: boolean
   imageResponse?: 'url' | 'b64_json'
   usage?: UsagePath

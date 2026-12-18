@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -100,23 +99,7 @@ func decodeCanonical(c *gin.Context, kind protocol.Kind, f inbound.Format) (*pro
 		}
 		return nil, protocol.NewError(protocol.ClassInvalidRequest, "body_read", err.Error())
 	}
-	// Audio transcription/translation clients send multipart/form-data: the
-	// model and options are form fields and the audio is a file part. Decode
-	// it into the canonical JSON body before the usual probe/engine path so
-	// every modality shares one representation.
 	headers := c.Request.Header.Clone()
-	if ct := headers.Get("Content-Type"); strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), "multipart/") {
-		converted, merr := decodeMultipartBody(ct, body)
-		if merr != nil {
-			return nil, protocol.NewError(protocol.ClassInvalidRequest, "invalid_multipart", merr.Error())
-		}
-		body = converted
-		// The canonical body is JSON now. Drop the client's multipart
-		// Content-Type (its boundary described the bytes we replaced); an
-		// adapter that wants multipart upstream declares `multipart: true` and
-		// the encoder sets a fresh boundary there.
-		headers.Del("Content-Type")
-	}
 	// Keep the client's own bytes before conversion: an endpoint that speaks
 	// the same protocol sends them directly, preserving fields the canonical
 	// shape would drop.

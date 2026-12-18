@@ -112,7 +112,6 @@ type Endpoint struct {
 	Request        *RequestRules     `json:"request,omitempty"`
 	StreamFormat   string            `json:"streamFormat,omitempty"`
 	StreamUsage    *bool             `json:"streamUsage,omitempty"`
-	Multipart      *bool             `json:"multipart,omitempty"`
 	BinaryResponse *bool             `json:"binaryResponse,omitempty"`
 	ImageResponse  string            `json:"imageResponse,omitempty"`
 	Usage          *UsagePath        `json:"usage,omitempty"`
@@ -185,7 +184,6 @@ type ModelSpec struct {
 	BusinessError  *BusinessError    `json:"businessError,omitempty"`
 	Headers        map[string]string `json:"headers,omitempty"`
 	StreamUsage    *bool             `json:"streamUsage,omitempty"`
-	Multipart      *bool             `json:"multipart,omitempty"`
 	BinaryResponse *bool             `json:"binaryResponse,omitempty"`
 	ImageResponse  string            `json:"imageResponse,omitempty"`
 	AsyncJob       *AsyncJobSpec     `json:"asyncJob,omitempty"`

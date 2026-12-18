@@ -7,6 +7,8 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -707,9 +709,6 @@ func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedP
 	baseBody := append([]byte(nil), base.Body...)
 
 	if !usesJS(lp) {
-		if err := endpoint.EncodeMultipartIfDeclared(base, cand.Model, ep); err != nil {
-			return nil, nil, nil, protocol.AsGateway(err, "build_upstream")
-		}
 		if err := e.applyAuth(ctx, spec, km, base); err != nil {
 			return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "auth_failed", err.Error()).WithScope(protocol.ScopeProvider)
 		}
@@ -798,13 +797,6 @@ func (e *Engine) assemble(ctx context.Context, req Request, lp *provider.LoadedP
 		return nil, nil, nil, protocol.NewError(protocol.ClassAdapter, "ctx_read", err.Error())
 	}
 	up := requestFromDoc(rb.Request)
-	// Multipart encoding runs last, after hooks have shaped the JSON body: an
-	// adapter marked multipart:true wants multipart/form-data upstream, but its
-	// hooks still edit ctx.request.body as an object.
-	if err := endpoint.EncodeMultipartIfDeclared(up, cand.Model, ep); err != nil {
-		sess.Release()
-		return nil, nil, nil, protocol.AsGateway(err, "build_upstream")
-	}
 	// Auth templates run on the final request, after hooks.
 	if err := e.applyAuth(ctx, spec, km, up); err != nil {
 		sess.Release()
@@ -1022,9 +1014,9 @@ func acquireSession(ctx context.Context, lp *provider.LoadedProvider) (*jsengine
 //
 //	afterRequestUpstream → beforeResponseClient → beforeSettle
 func (e *Engine) handleBuffered(ctx context.Context, req Request, sess *jsengine.Session, spec *provider.Spec, cand router.Candidate, ep provider.Endpoint, resp *http.Response, body []byte, rec *store.Request, costs *costState) (Result, *protocol.GatewayError) {
-	// Binary endpoints cannot be reshaped by hooks: the bytes are the answer.
-	// They are proxied verbatim, with only usage-from-headers and pricing
-	// applied, before any response-side hook runs.
+	// Binary endpoints return bytes, not JSON: proxied verbatim, with only
+	// usage-from-headers and pricing applied. They are an explicit compatibility
+	// path (`binaryResponse: true`), not the canonical audio envelope.
 	if isBinaryResponse(cand.Model, ep, resp.Header) {
 		if sess != nil {
 			sess.Release()
@@ -1058,6 +1050,12 @@ func (e *Engine) handleBuffered(ctx context.Context, req Request, sess *jsengine
 	costs.usage.Add(usage)
 	e.applySpeechCharsFallback(req, cand, costs)
 
+	// result is the audio envelope's free slot. It is beforeResponseClient's
+	// return value; when the adapter has no such hook, the upstream's own JSON
+	// is passed through there (unmodified). Audio kinds never return the bare
+	// upstream body.
+	var result any
+	hasResult := false
 	// shaped marks a beforeResponseClient body that replaces the upstream one.
 	// The body is swapped in place so every successful path below funnels
 	// through the single settle() call at the end.
@@ -1097,7 +1095,9 @@ func (e *Engine) handleBuffered(ctx context.Context, req Request, sess *jsengine
 		}
 		sess.Release()
 		if clientBody != nil {
-			if b, err := json.Marshal(clientBody); err == nil {
+			if cand.Model.Kind.IsAudio() {
+				result, hasResult = clientBody, true
+			} else if b, err := json.Marshal(clientBody); err == nil {
 				body = b
 				shaped = true
 			}
@@ -1110,6 +1110,20 @@ func (e *Engine) handleBuffered(ctx context.Context, req Request, sess *jsengine
 	costs.usage.PerRequest = 1
 	e.settle(ctx, cand, costs)
 
+	if cand.Model.Kind.IsAudio() {
+		if !hasResult {
+			result = classified
+		}
+		out, err := audioEnvelope(cand.Model.Kind, cand.Name, result, costs.usage, e.cfg.Clock.Now())
+		if err != nil {
+			return Result{}, protocol.NewError(protocol.ClassAdapter, "audio_envelope", err.Error())
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return Result{}, protocol.NewError(protocol.ClassAdapter, "audio_envelope", err.Error())
+		}
+		return Result{Status: resp.StatusCode, Header: resultHeader(spec, resp), Body: b}, nil
+	}
 	if shaped {
 		return Result{Status: resp.StatusCode, Header: resultHeader(spec, resp), Body: body}, nil
 	}
@@ -1132,6 +1146,33 @@ func (e *Engine) handleBuffered(ctx context.Context, req Request, sess *jsengine
 		res.NativeClientFormat = f
 	}
 	return res, nil
+}
+
+// audioEnvelope wraps an audio answer in the canonical shape. The envelope
+// fields are fixed and produced by Go; result is the adapter's free-form
+// payload (audio URL/bytes, transcript text, segments, artifacts, ...) and is
+// never inspected here.
+func audioEnvelope(kind protocol.Kind, model string, result any, usage protocol.Usage, now time.Time) (map[string]any, error) {
+	out := map[string]any{
+		"id":         "audio_" + randomID(),
+		"object":     string(kind),
+		"model":      model,
+		"created_at": now.Unix(),
+		"result":     result,
+	}
+	if !usage.IsZero() {
+		out["usage"] = usageDoc(usage)
+	}
+	return out, nil
+}
+
+// randomID returns 16 random hex characters for ids Go has to mint.
+func randomID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
 }
 
 func resultHeader(spec *provider.Spec, resp *http.Response) http.Header {

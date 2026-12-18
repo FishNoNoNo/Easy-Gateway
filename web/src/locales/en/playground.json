@@ -38,7 +38,9 @@
     "errReserved": "\"{{key}}\" is supplied by a required form field; do not add it again",
     "errNumber": "\"{{key}}\" needs a number",
     "errJSON": "\"{{key}}\" is not valid JSON",
-    "fieldRequired": "Required"
+    "fieldRequired": "Required",
+    "hintDialogTranscription": "Add other parameters to the request body with \"Add field\", e.g. language, response_format.",
+    "hintDialogTranslation": "Add other parameters to the request body with \"Add field\", e.g. response_format."
   },
   "chat": {
     "title": "Chat",
@@ -63,13 +65,14 @@
   },
   "speech": {
     "title": "Speech synthesis",
-    "desc": "Required: text. Returns binary audio",
+    "desc": "Required: text. Returns the canonical envelope; the artifact is in result",
     "text": "Text",
     "textPlaceholder": "Enter the text to synthesize",
     "synth": "Synthesize",
     "synthing": "Synthesizing…",
     "failed": "Speech synthesis failed ({{status}})",
-    "note": "Binary audio; the response header summary follows"
+    "note": "Binary audio; the response header summary follows",
+    "noteJSON": "JSON response; the audio URL was taken from it"
   },
   "embedding": {
     "title": "Embedding",
@@ -97,5 +100,27 @@
     "check": "Check",
     "checking": "Checking…"
   },
-  "streamFailed": "Stream request failed ({{status}})"
+  "streamFailed": "Stream request failed ({{status}})",
+  "transcription": {
+    "title": "Transcription",
+    "desc": "Required: audio file (sent as a data URI in audio_urls). Calls /v1/audio/transcriptions",
+    "file": "Audio file",
+    "chooseFile": "Choose file",
+    "noFileChosen": "No file chosen",
+    "noFile": "Choose an audio file first",
+    "run": "Transcribe",
+    "running": "Transcribing…",
+    "result": "Transcript"
+  },
+  "translation": {
+    "title": "Translation",
+    "desc": "Required: audio file (sent as a data URI in audio_urls). Calls /v1/audio/translations",
+    "file": "Audio file",
+    "chooseFile": "Choose file",
+    "noFileChosen": "No file chosen",
+    "noFile": "Choose an audio file first",
+    "run": "Translate",
+    "running": "Translating…",
+    "result": "Translation"
+  }
 }

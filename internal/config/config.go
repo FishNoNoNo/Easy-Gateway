@@ -46,8 +46,7 @@ type Config struct {
 	JSHookTimeout  time.Duration
 	JSStreamEventT time.Duration
 
-	BodyLimitJSON      int64
-	BodyLimitMultipart int64
+	BodyLimitJSON int64
 
 	GatewayKeyPepper string
 	AdminBootstrap   string
@@ -92,7 +91,6 @@ func Default() Config {
 		JSHookTimeout:      200 * time.Millisecond,
 		JSStreamEventT:     5 * time.Millisecond,
 		BodyLimitJSON:      32 << 20,
-		BodyLimitMultipart: 200 << 20,
 		FXDefaultBase:      "USD",
 		FXDefaultQuote:     "CNY",
 		JobWorkers:         8,
@@ -207,11 +205,6 @@ func Load() (Config, error) {
 	if v, ok := get("BODY_LIMIT_JSON_MB"); ok {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 			c.BodyLimitJSON = n << 20
-		}
-	}
-	if v, ok := get("BODY_LIMIT_MULTIPART_MB"); ok {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-			c.BodyLimitMultipart = n << 20
 		}
 	}
 	if v, ok := get("JOB_WORKERS"); ok {

@@ -185,7 +185,7 @@ func newHarness(t *testing.T, adapters map[string]string, upstreamURL string) *h
 	isrv := &ingress.Server{
 		Engine: eng, Runner: runner, Router: rt, Registry: reg, Store: st, Keys: keys,
 		Log: log, Pepper: "e2e-pepper",
-		Limits: ingress.Limits{JSON: 4 << 20, Multipart: 8 << 20},
+		Limits: ingress.Limits{JSON: 4 << 20},
 	}
 	mux := gin.New()
 	isrv.Routes(mux)

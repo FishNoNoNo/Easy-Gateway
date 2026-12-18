@@ -3,7 +3,6 @@
 package endpoint
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -123,39 +122,6 @@ func BuildUpstream(req *protocol.CanonicalRequest, spec *provider.Spec, model pr
 		return nil, protocol.NewError(protocol.ClassAdapter, "invalid_endpoint", "unknown format "+ep.Format)
 	}
 	return out, nil
-}
-
-// EncodeMultipartIfDeclared re-encodes a JSON outbound body as
-// multipart/form-data when the model or endpoint declares multipart:true. It
-// runs after every hook has shaped the request, because a hook edits the body
-// as a JSON object: encoding earlier would turn ctx.request.body into opaque
-// bytes. A body that is already multipart (or not a JSON object) is left alone.
-func EncodeMultipartIfDeclared(out *UpstreamRequest, model provider.ModelSpec, ep provider.Endpoint) error {
-	if !EffectiveBool(model.Multipart, ep.Multipart) || len(out.Body) == 0 {
-		return nil
-	}
-	// The body decides, not the Content-Type header: a client multipart request
-	// forwards its own Content-Type (with its own boundary), which describes the
-	// client's bytes, not the JSON body a hook may have shaped since. A body
-	// that is not a JSON object is assumed to be already-encoded bytes.
-	var doc map[string]any
-	dec := json.NewDecoder(bytes.NewReader(out.Body))
-	dec.UseNumber()
-	if err := dec.Decode(&doc); err != nil {
-		return nil
-	}
-	encoded, contentType, err := encodeMultipart(doc)
-	if err != nil {
-		return protocol.NewError(protocol.ClassAdapter, "multipart_encode", err.Error())
-	}
-	out.Body = encoded
-	for k := range out.Headers {
-		if strings.EqualFold(k, "Content-Type") {
-			delete(out.Headers, k)
-		}
-	}
-	out.Headers["Content-Type"] = contentType
-	return nil
 }
 
 // marshalPatched encodes a fully converted body, then applies any remaining
