@@ -1,13 +1,14 @@
 import * as React from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Home, LogOut, Menu } from 'lucide-react'
+import { BookOpen, Home, LogOut, Menu } from 'lucide-react'
 import { Sidebar } from './sidebar'
 import { ThemeToggle } from '../theme-toggle'
 import { LanguageSwitch } from '../language-switch'
 import { Button } from '../ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
 import { useAuth } from '@/hooks/auth'
+import { DOCS_URL } from '@/lib/links'
 import { cn } from '@/lib/utils'
 
 // titles maps a path prefix to its nav translation key; the longest match wins
@@ -80,6 +81,16 @@ export function AppShell() {
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="bottom">{t('common:app.name')}</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="icon-sm" asChild>
+                  <a href={DOCS_URL} target="_blank" rel="noreferrer" aria-label={t('docs')}>
+                    <BookOpen className="h-4 w-4" />
+                  </a>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t('docs')}</TooltipContent>
             </Tooltip>
             <LanguageSwitch />
             <ThemeToggle />

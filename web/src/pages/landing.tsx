@@ -18,12 +18,8 @@ import { useAuth, isSignedIn } from '@/hooks/auth'
 import { api } from '@/lib/endpoints'
 import { CLIENT_LOGOS, PROVIDER_LOGOS } from '@/lib/brands'
 import { cn } from '@/lib/utils'
+import { DOCS_URL, REPO_URL } from '@/lib/links'
 import type { PublicInfo } from '@/types/api'
-
-// Docs site and repository are static links; the deployment itself serves
-// neither, so they point at the public project.
-const DOCS_URL = 'https://github.com/FishNoNoNo/Easy-Gateway'
-const REPO_URL = 'https://github.com/FishNoNoNo/Easy-Gateway'
 
 /**
  * baseURL is the origin the browser reached the gateway on. Behind a TLS edge
